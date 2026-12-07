@@ -47,7 +47,7 @@ done
 docker compose version >/dev/null 2>&1 ||
     fail 'Требуется Docker Compose v2.'
 
-# Меню читает ввод из терминала независимо от способа запуска.
+# Отдельный терминал для вопросов при запуске с GitHub.
 exec 3<>/dev/tty || fail 'Для выбора настроек нужен терминал.'
 TTY_STATE="$(stty -g <&3)"
 
@@ -70,7 +70,7 @@ choose_menu() {
     local key sequence i
 
     printf '\n  %s\n' "$heading" >&3
-    printf '  ↑ / ↓ — выбор · Enter — подтвердить\n\n' >&3
+    printf '\n' >&3
 
     stty -echo -icanon min 1 time 0 <&3
     printf '\033[?25l' >&3
@@ -130,7 +130,7 @@ case "$MENU_SELECTED" in
         ;;
 esac
 
-choose_menu 'Будете добавлять Hysteria2?' 1 'Да' 'Нет'
+choose_menu 'Будете добавлять Hysteria2?' 0 'Да' 'Нет'
 
 case "$MENU_SELECTED" in
     0)
@@ -186,7 +186,7 @@ run_step() {
         ok "$label"
     else
         printf '\r\033[2K'
-        fail "$label · лог: $BACKUP_DIR/$log_name"
+        fail "$label · подробности: $BACKUP_DIR/$log_name"
     fi
 }
 
@@ -223,32 +223,24 @@ for i in range(start + 1, len(lines)):
         break
 
 service = lines[start:end]
-
 required_mounts = (
     "/var/log/remnanode:/var/log/remnanode",
     "/etc/letsencrypt:/etc/letsencrypt:ro",
 )
-
 volume_keys = [
     i for i, line in enumerate(service)
-    if re.fullmatch(
-        r"    volumes:[ \t]*(?:#.*)?",
-        line.rstrip("\r\n"),
-    )
+    if re.fullmatch(r"    volumes:[ \t]*(?:#.*)?", line.rstrip("\r\n"))
 ]
-
 if len(volume_keys) != 1:
     raise SystemExit("У remnanode не найден стандартный блок volumes.")
 
 volume_start = volume_keys[0]
 volume_end = len(service)
-
 for i in range(volume_start + 1, len(service)):
     if re.match(r"^    [^\s#]", service[i]):
         volume_end = i
         break
 
-# Добавляем недостающие строки, сохраняя все существующие.
 for mount in required_mounts:
     exists = any(
         re.fullmatch(
@@ -258,17 +250,15 @@ for mount in required_mounts:
         )
         for line in service[volume_start + 1:volume_end]
     )
-
     if not exists:
         if not service[volume_end - 1].endswith("\n"):
             service[volume_end - 1] += "\n"
-
         service.insert(volume_end, f"      - {mount}\n")
         volume_end += 1
 
+# Replace only the original service span, retaining all original lines.
 lines[start:end] = service
 compose = "".join(lines)
-
 
 # Скрыть комментарии и строки, сохраняя исходные индексы.
 def masked(text):
@@ -381,29 +371,24 @@ existing = list(re.finditer(
 if len(existing) > 1:
     raise SystemExit("В HTTPS-блоке несколько директив HSTS.")
 
-# Перенести существующий HSTS рядом с X-Robots-Tag.
+# Remove an existing HSTS directive before placing it next to X-Robots-Tag.
 if existing:
     match = existing[0]
     tail = match.end()
-
     if body[tail:tail + 1] == "\n":
         tail += 1
-
     body = body[:match.start()] + body[tail:]
 
 clean_body = masked(body)
-
 anchor = re.search(
     r"(?m)^([ \t]*)add_header[ \t]+X-Robots-Tag\b[^;]*;",
     clean_body,
 )
-
 if not anchor:
     anchor = re.search(
         r"(?m)^([ \t]*)index[ \t]+[^;]+;",
         clean_body,
     )
-
 if anchor:
     indent = anchor.group(1)
     at = anchor.end()
@@ -465,8 +450,7 @@ restore_configs() {
 }
 
 check_configs() {
-    docker compose -f "$COMPOSE_FILE" config --quiet </dev/null ||
-        return 1
+    docker compose -f "$COMPOSE_FILE" config --quiet </dev/null || return 1
 
     local services
     services="$(docker compose -f "$COMPOSE_FILE" config --services </dev/null)" ||
@@ -475,7 +459,6 @@ check_configs() {
     grep -Fxq remnawave-nginx <<< "$services" || return 1
     grep -Fxq remnanode <<< "$services" || return 1
 
-    # Отключаем stdin, чтобы контейнер не читал ввод установщика.
     docker compose -f "$COMPOSE_FILE" run \
         --rm \
         --no-deps \
@@ -522,7 +505,6 @@ configure_ufw() {
 }
 
 printf '  · Обновление конфигураций…'
-
 if update_configs >"$BACKUP_DIR/config.log" 2>&1; then
     printf '\r\033[2K'
     ok 'Конфигурации обновлены'
@@ -547,7 +529,6 @@ else
 fi
 
 run_step 'Контейнеры перезапущены' 'docker.log' restart_containers
-
 run_step "UFW настроен · $PROJECT · $HYSTERIA_LABEL · $BRIDGE_LABEL" \
     'ufw.log' configure_ufw </dev/null
 
