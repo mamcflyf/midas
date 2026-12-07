@@ -1,19 +1,18 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-CONFIG_DIR="${1:-/opt/remnanode}"
-COMPOSE_FILE="${CONFIG_DIR%/}/docker-compose.yml"
-NGINX_FILE="${CONFIG_DIR%/}/nginx.conf"
+CONFIG_DIR="/opt/remnanode"
+COMPOSE_FILE="$CONFIG_DIR/docker-compose.yml"
+NGINX_FILE="$CONFIG_DIR/nginx.conf"
 
 if [[ -t 1 && "${TERM:-dumb}" != dumb ]]; then
     BOLD=$'\033[1m'
     CYAN=$'\033[36m'
     GREEN=$'\033[32m'
-    YELLOW=$'\033[33m'
     RED=$'\033[31m'
     RESET=$'\033[0m'
 else
-    BOLD='' CYAN='' GREEN='' YELLOW='' RED='' RESET=''
+    BOLD='' CYAN='' GREEN='' RED='' RESET=''
 fi
 
 title() {
@@ -24,18 +23,12 @@ ok() {
     printf '  %s✓%s %s\n' "$GREEN" "$RESET" "$*"
 }
 
-note() {
-    printf '  · %s\n' "$*"
-}
-
-warn() {
-    printf '  %s!%s %s\n' "$YELLOW" "$RESET" "$*"
-}
-
 fail() {
     printf '  %s✗%s %s\n' "$RED" "$RESET" "$*" >&2
     exit 1
 }
+
+trap 'printf "\nОшибка на строке %s. Установка остановлена.\n" "$LINENO" >&2' ERR
 
 title '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'
 title '       MIDAS / MRM · Node Setup'
@@ -43,104 +36,135 @@ title '━━━━━━━━━━━━━━━━━━━━━━━━�
 
 [[ $EUID -eq 0 ]] || fail 'Запустите установщик от root.'
 
-for dependency in python3 docker ufw; do
+for dependency in python3 docker ufw stty; do
     command -v "$dependency" >/dev/null 2>&1 ||
         fail "Не найдена команда: $dependency"
 done
 
-docker compose version >/dev/null 2>&1 ||
-    fail 'Требуется Docker Compose v2.'
-
-[[ -d "$CONFIG_DIR" ]] || fail "Каталог не найден: $CONFIG_DIR"
 [[ -f "$COMPOSE_FILE" ]] || fail "Не найден $COMPOSE_FILE"
 [[ -f "$NGINX_FILE" ]] || fail "Не найден $NGINX_FILE"
 [[ -f /etc/default/ufw ]] || fail 'Не найден /etc/default/ufw.'
-[[ -d /etc/ufw ]] || fail 'Не найден /etc/ufw.'
 
-CONFIG_DIR="$(cd -- "$CONFIG_DIR" && pwd -P)"
-COMPOSE_FILE="$CONFIG_DIR/docker-compose.yml"
-NGINX_FILE="$CONFIG_DIR/nginx.conf"
+docker compose version >/dev/null 2>&1 ||
+    fail 'Требуется Docker Compose v2.'
 
-note "Конфигурация: $CONFIG_DIR"
-
-# Вопросы читаются из терминала, даже при запуске через curl | bash.
+# Чтение клавиш из терминала работает и при запуске с GitHub.
 exec 3<>/dev/tty || fail 'Для выбора настроек нужен терминал.'
+TTY_STATE="$(stty -g <&3)"
 
-title '1. Выбор проекта'
+restore_terminal() {
+    stty "$TTY_STATE" <&3 2>/dev/null || true
+    printf '\033[?25h' >&3
+}
 
-while true; do
-    printf '\n  1) MIDAS\n  2) MRM\n\n  Ваш выбор [1/2]: ' >&3
-    IFS= read -r PROJECT_CHOICE <&3 || fail 'Ввод прерван.'
+trap restore_terminal EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-    case "${PROJECT_CHOICE^^}" in
-        1|MIDAS)
-            PROJECT=MIDAS
-            NETBIRD_IP=100.118.48.41
-            PANEL_IP=185.126.67.5
-            break
-            ;;
-        2|MRM)
-            PROJECT=MRM
-            NETBIRD_IP=100.111.18.188
-            PANEL_IP=94.249.239.126
-            break
-            ;;
-        *)
-            warn 'Введите 1 или 2.'
-            ;;
-    esac
-done
+choose_menu() {
+    local heading="$1"
+    local selected="$2"
+    shift 2
 
-title '2. Hysteria2'
+    local options=("$@")
+    local count=${#options[@]}
+    local key sequence i
 
-while true; do
-    printf '\n  Будете добавлять Hysteria2? [да/нет]: ' >&3
-    IFS= read -r HYSTERIA_CHOICE <&3 || fail 'Ввод прерван.'
+    printf '\n  %s\n' "$heading" >&3
+    printf '  ↑ / ↓ — выбор · Enter — подтвердить\n\n' >&3
 
-    case "${HYSTERIA_CHOICE,,}" in
-        да|д|yes|y|1)
-            HYSTERIA2=yes
-            break
-            ;;
-        нет|н|no|n|0)
-            HYSTERIA2=no
-            break
-            ;;
-        *)
-            warn 'Введите да или нет.'
-            ;;
-    esac
-done
+    stty -echo -icanon min 1 time 0 <&3
+    printf '\033[?25l' >&3
 
+    while true; do
+        for ((i=0; i<count; i++)); do
+            printf '\r\033[2K' >&3
+
+            if ((i == selected)); then
+                printf '  \033[1;36m❯ %s\033[0m\n' "${options[i]}" >&3
+            else
+                printf '    %s\n' "${options[i]}" >&3
+            fi
+        done
+
+        key=''
+        IFS= read -rsn1 key <&3 || fail 'Ввод прерван.'
+
+        case "$key" in
+            $'\033')
+                sequence=''
+                IFS= read -rsn2 -t 0.2 sequence <&3 || true
+
+                case "$sequence" in
+                    '[A'|'OA')
+                        selected=$(((selected + count - 1) % count))
+                        ;;
+                    '[B'|'OB')
+                        selected=$(((selected + 1) % count))
+                        ;;
+                esac
+                ;;
+            ''|$'\r')
+                break
+                ;;
+        esac
+
+        printf '\033[%sA' "$count" >&3
+    done
+
+    restore_terminal
+    MENU_SELECTED=$selected
+}
+
+choose_menu 'Выберите проект' 0 'MIDAS' 'MRM'
+
+case "$MENU_SELECTED" in
+    0)
+        PROJECT=MIDAS
+        NETBIRD_IP=100.118.48.41
+        PANEL_IP=185.126.67.5
+        ;;
+    1)
+        PROJECT=MRM
+        NETBIRD_IP=100.111.18.188
+        PANEL_IP=94.249.239.126
+        ;;
+esac
+
+choose_menu 'Будете добавлять Hysteria2?' 1 'Да' 'Нет'
+
+case "$MENU_SELECTED" in
+    0) HYSTERIA2=yes ;;
+    1) HYSTERIA2=no ;;
+esac
+
+restore_terminal
+trap - EXIT INT TERM
 exec 3>&-
 
 ok "Проект: $PROJECT"
 
 if [[ "$HYSTERIA2" == yes ]]; then
-    ok 'Hysteria2: да — TCP/UDP 443'
+    ok 'Hysteria2: да'
 else
-    ok 'Hysteria2: нет — TCP 443'
+    ok 'Hysteria2: нет'
 fi
 
-note "Netbird: $NETBIRD_IP"
-note "Remnawave / Beszel: $PANEL_IP"
-note 'Bridge: TCP/UDP 9999'
-warn 'Текущие правила UFW будут заменены выбранным набором.'
-
-title '3. Резервное копирование'
+title 'Резервное копирование'
 
 umask 077
-mkdir -p -- "$CONFIG_DIR/.node-config-backups"
+mkdir -p "$CONFIG_DIR/.node-config-backups"
+
 BACKUP_DIR="$(mktemp -d \
     "$CONFIG_DIR/.node-config-backups/$(date +%Y%m%d-%H%M%S)-XXXXXX")"
 
-cp -a -- "$COMPOSE_FILE" "$NGINX_FILE" "$BACKUP_DIR/"
-cp -a -- /etc/default/ufw "$BACKUP_DIR/ufw-default"
-cp -a -- /etc/ufw "$BACKUP_DIR/ufw"
+cp -a "$COMPOSE_FILE" "$NGINX_FILE" "$BACKUP_DIR/"
+cp -a /etc/default/ufw "$BACKUP_DIR/ufw-default"
+cp -a /etc/ufw "$BACKUP_DIR/ufw"
 
-ok "Копия сохранена: $BACKUP_DIR"
+ok "Копия: $BACKUP_DIR"
 
-title '4. Обновление конфигурации'
+title 'Настройка Docker Compose и nginx'
 
 python3 - "$COMPOSE_FILE" "$NGINX_FILE" <<'PY'
 from pathlib import Path
@@ -151,17 +175,20 @@ compose_path, nginx_path = map(Path, sys.argv[1:])
 compose = compose_path.read_text(encoding="utf-8")
 nginx = nginx_path.read_text(encoding="utf-8")
 
-# Обработка стандартного Compose с отступом два пробела у сервисов.
+# Найти сервис remnanode.
 lines = compose.splitlines(keepends=True)
-service_starts = [
+starts = [
     i for i, line in enumerate(lines)
-    if re.match(r"^  remnanode:[ \t]*(?:#.*)?$", line.rstrip("\r\n"))
+    if re.fullmatch(
+        r"  remnanode:[ \t]*(?:#.*)?",
+        line.rstrip("\r\n"),
+    )
 ]
 
-if len(service_starts) != 1:
-    raise SystemExit("Ожидался один сервис remnanode в docker-compose.yml.")
+if len(starts) != 1:
+    raise SystemExit("Ожидался один сервис remnanode.")
 
-start = service_starts[0]
+start = starts[0]
 end = len(lines)
 
 for i in range(start + 1, len(lines)):
@@ -169,45 +196,48 @@ for i in range(start + 1, len(lines)):
         end = i
         break
 
-service_lines = lines[start:end]
-service_text = "".join(service_lines)
-mount_value = "/etc/letsencrypt:/etc/letsencrypt:ro"
-mount_added = False
+service = lines[start:end]
+mount = "/etc/letsencrypt:/etc/letsencrypt:ro"
 
-if not re.search(
-    r"""(?m)^[ \t]*-[ \t]*["']?"""
-    + re.escape(mount_value)
-    + r"""["']?[ \t]*(?:#.*)?$""",
-    service_text,
-):
+mount_exists = any(
+    re.fullmatch(
+        r"""[ \t]*-[ \t]*["']?"""
+        + re.escape(mount)
+        + r"""["']?[ \t]*(?:#.*)?""",
+        line.rstrip("\r\n"),
+    )
+    for line in service
+)
+
+if not mount_exists:
     volume_keys = [
-        i for i, line in enumerate(service_lines)
-        if re.match(r"^    volumes:[ \t]*(?:#.*)?$", line.rstrip("\r\n"))
+        i for i, line in enumerate(service)
+        if re.fullmatch(
+            r"    volumes:[ \t]*(?:#.*)?",
+            line.rstrip("\r\n"),
+        )
     ]
 
     if len(volume_keys) != 1:
         raise SystemExit("У remnanode не найден стандартный блок volumes.")
 
-    volume_start = volume_keys[0]
-    insert_at = volume_start + 1
+    at = volume_keys[0] + 1
 
-    while insert_at < len(service_lines):
-        line = service_lines[insert_at]
-        if line.strip() and not line.lstrip().startswith("#"):
-            if re.match(r"^    [^\s#]", line):
+    while at < len(service):
+        if service[at].strip() and not service[at].lstrip().startswith("#"):
+            if re.match(r"^    [^\s#]", service[at]):
                 break
-        insert_at += 1
+        at += 1
 
-    if insert_at and not service_lines[insert_at - 1].endswith("\n"):
-        service_lines[insert_at - 1] += "\n"
+    if at > 0 and not service[at - 1].endswith("\n"):
+        service[at - 1] += "\n"
 
-    service_lines.insert(insert_at, f"      - {mount_value}\n")
-    lines[start:end] = service_lines
+    service.insert(at, f"      - {mount}\n")
+    lines[start:end] = service
     compose = "".join(lines)
-    mount_added = True
 
 
-# Скрываем комментарии и строки, сохраняя индексы и переводы строк.
+# Скрыть комментарии и строки для подсчёта фигурных скобок.
 def masked(text):
     result = list(text)
     quote = None
@@ -225,12 +255,14 @@ def masked(text):
         if quote:
             if char != "\n":
                 result[i] = " "
+
             if escaped:
                 escaped = False
             elif char == "\\":
                 escaped = True
             elif char == quote:
                 quote = None
+
             continue
 
         if char == "#":
@@ -266,17 +298,17 @@ def server_blocks(text):
 targets = []
 
 for body_start, body_end, body in server_blocks(nginx):
-    clean_body = masked(body)
+    clean = masked(body)
 
     if not re.search(
         r"(?m)^[ \t]*listen[ \t]+unix:/dev/shm/nginx\.sock[ \t]+ssl\b",
-        clean_body,
+        clean,
     ):
         continue
 
     names = re.search(
         r"(?m)^[ \t]*server_name[ \t]+([^;]+);",
-        clean_body,
+        clean,
     )
 
     if not names:
@@ -291,7 +323,7 @@ for body_start, body_end, body in server_blocks(nginx):
         r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?",
         domains[0],
     ):
-        raise SystemExit("Ожидался один обычный домен в HTTPS server_name.")
+        raise SystemExit("В HTTPS server_name должен быть один домен.")
 
     targets.append((body_start, body_end, body, domains[0]))
 
@@ -307,56 +339,50 @@ hsts = (
     '"max-age=31536000; includeSubDomains" always;'
 )
 
-hsts_pattern = re.compile(
-    r"(?m)^[ \t]*add_header[ \t]+Strict-Transport-Security\b[^;]*;"
-)
+# Найти директиву HSTS по маске: точка с запятой внутри строки
+# max-age=...; includeSubDomains не считается концом директивы.
+clean_body = masked(body)
+existing = list(re.finditer(
+    r"(?m)^[ \t]*add_header[ \t]+Strict-Transport-Security\b[^;]*;",
+    clean_body,
+))
 
-existing_hsts = list(hsts_pattern.finditer(body))
+if len(existing) > 1:
+    raise SystemExit("В HTTPS-блоке несколько директив HSTS.")
 
-if len(existing_hsts) > 1:
-    raise SystemExit("В HTTPS-блоке несколько HSTS-заголовков.")
-
-hsts_changed = False
-
-if existing_hsts:
-    match = existing_hsts[0]
-    indent = re.match(r"[ \t]*", match.group()).group()
-    replacement = indent + hsts
-    if match.group() != replacement:
-        body = body[:match.start()] + replacement + body[match.end():]
-        hsts_changed = True
+if existing:
+    match = existing[0]
+    indent = re.match(r"[ \t]*", body[match.start():]).group()
+    body = body[:match.start()] + indent + hsts + body[match.end():]
 else:
     name_line = re.search(
         r"(?m)^([ \t]*)server_name[ \t]+[^;]+;",
-        body,
+        clean_body,
     )
     indent = name_line.group(1)
     at = name_line.end()
     body = body[:at] + "\n" + indent + hsts + body[at:]
-    hsts_changed = True
 
 nginx = nginx[:body_start] + body + nginx[body_end:]
 
 http_blocks = []
 
 for _, _, body in server_blocks(nginx):
-    clean_body = masked(body)
+    clean = masked(body)
 
     if not re.search(
         r"(?m)^[ \t]*listen[ \t]+80(?:[ \t]|;)",
-        clean_body,
+        clean,
     ):
         continue
 
     names = re.search(
         r"(?m)^[ \t]*server_name[ \t]+([^;]+);",
-        clean_body,
+        clean,
     )
 
     if names and domain in names.group(1).split():
         http_blocks.append(body)
-
-redirect_added = False
 
 if http_blocks:
     if len(http_blocks) != 1 or not re.search(
@@ -364,8 +390,7 @@ if http_blocks:
         masked(http_blocks[0]),
     ):
         raise SystemExit(
-            "Для домена уже есть HTTP-блок с другими настройками. "
-            "Автоматическая замена остановлена."
+            "Для домена уже есть HTTP-блок с другими настройками."
         )
 else:
     nginx = nginx.rstrip() + (
@@ -375,9 +400,7 @@ else:
         "    return 301 https://$host$request_uri;\n"
         "}\n"
     )
-    redirect_added = True
 
-# Все изменения вычислены до записи.
 if compose != compose_path.read_text(encoding="utf-8"):
     compose_path.write_text(compose, encoding="utf-8")
 
@@ -385,16 +408,16 @@ if nginx != nginx_path.read_text(encoding="utf-8"):
     nginx_path.write_text(nginx, encoding="utf-8")
 
 print(f"  Домен: {domain}")
-print("  ✓ Mount сертификатов: " + ("добавлен" if mount_added else "уже есть"))
-print("  ✓ HSTS: " + ("обновлён" if hsts_changed else "уже настроен"))
-print("  ✓ HTTP → HTTPS: " + ("добавлен" if redirect_added else "уже настроен"))
+print("  ✓ Mount сертификатов настроен")
+print("  ✓ HSTS настроен")
+print("  ✓ HTTP → HTTPS настроен")
 PY
 
-title '5. Проверка конфигурации'
+title 'Проверка конфигурации'
 
 restore_configs() {
-    cp -a -- "$BACKUP_DIR/docker-compose.yml" "$COMPOSE_FILE"
-    cp -a -- "$BACKUP_DIR/nginx.conf" "$NGINX_FILE"
+    cp -a "$BACKUP_DIR/docker-compose.yml" "$COMPOSE_FILE"
+    cp -a "$BACKUP_DIR/nginx.conf" "$NGINX_FILE"
 }
 
 if ! docker compose -f "$COMPOSE_FILE" config --quiet; then
@@ -402,15 +425,13 @@ if ! docker compose -f "$COMPOSE_FILE" config --quiet; then
     fail 'Ошибка Compose. Исходные конфиги восстановлены.'
 fi
 
-ok 'Docker Compose: конфигурация корректна.'
-
 SERVICES="$(docker compose -f "$COMPOSE_FILE" config --services)"
 
 grep -Fxq remnawave-nginx <<< "$SERVICES" ||
-    fail 'В Compose не найден сервис remnawave-nginx.'
+    fail 'Не найден сервис remnawave-nginx.'
 
 grep -Fxq remnanode <<< "$SERVICES" ||
-    fail 'В Compose не найден сервис remnanode.'
+    fail 'Не найден сервис remnanode.'
 
 if ! docker compose -f "$COMPOSE_FILE" run \
     --rm \
@@ -423,54 +444,46 @@ then
     fail 'Ошибка nginx. Исходные конфиги восстановлены.'
 fi
 
-ok 'nginx: конфигурация корректна.'
+ok 'Compose и nginx проверены.'
 
-title '6. Перезапуск контейнеров'
+title 'Перезапуск контейнеров'
 
-if ! docker compose -f "$COMPOSE_FILE" up \
+docker compose -f "$COMPOSE_FILE" up \
     -d \
     --force-recreate \
     remnawave-nginx remnanode
-then
-    fail "Ошибка перезапуска. Резервная копия: $BACKUP_DIR"
-fi
 
-ok 'Контейнеры remnawave-nginx и remnanode пересозданы.'
+ok 'Контейнеры remnawave-nginx и remnanode перезапущены.'
 
-title "7. Настройка UFW · $PROJECT"
+title "Настройка UFW · $PROJECT"
 
-sed -i 's/^IPV6=no/IPV6=yes/' /etc/default/ufw
+configure_ufw() {
+    sed -i 's/^IPV6=no/IPV6=yes/' /etc/default/ufw && \
+    ufw --force reset && \
+    ufw default deny incoming && \
+    ufw default allow outgoing && \
+    ufw allow 22/tcp comment 'SSH' && \
+    ufw allow 80/tcp comment 'HTTP 301 > HTTPS' && \
+    {
+        if [[ "$HYSTERIA2" == yes ]]; then
+            ufw allow 443 comment 'HTTPS + Hysteria2'
+        else
+            ufw allow 443/tcp comment 'HTTPS'
+        fi
+    } && \
+    ufw allow from "$NETBIRD_IP" to any port 2222 proto tcp comment 'Netbird' && \
+    ufw allow from "$PANEL_IP" to any port 2222 proto tcp comment 'Remnawave' && \
+    ufw allow 9999 comment 'Bridge' && \
+    ufw allow from "$PANEL_IP" to any port 45876 proto tcp comment 'Beszel' && \
+    ufw --force enable && \
+    ufw status verbose
+}
 
-ufw --force reset
-ufw default deny incoming
-ufw default allow outgoing
-
-ufw allow 22/tcp comment 'SSH'
-ufw allow 80/tcp comment 'HTTP 301 > HTTPS'
-
-if [[ "$HYSTERIA2" == yes ]]; then
-    ufw allow 443 comment 'HTTPS + Hysteria2'
-else
-    ufw allow 443/tcp comment 'HTTPS'
-fi
-
-ufw allow from "$NETBIRD_IP" to any port 2222 \
-    proto tcp comment 'Netbird'
-
-ufw allow from "$PANEL_IP" to any port 2222 \
-    proto tcp comment 'Remnawave'
-
-ufw allow 9999 comment 'Bridge'
-
-ufw allow from "$PANEL_IP" to any port 45876 \
-    proto tcp comment 'Beszel'
-
-ufw --force enable
-ufw status verbose
+configure_ufw || fail "Ошибка настройки UFW. Резервная копия: $BACKUP_DIR"
 
 title '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'
 ok "Настройка $PROJECT завершена."
 ok 'Конфиги обновлены, контейнеры перезапущены.'
-ok 'Правила UFW применены.'
-note "Резервная копия: $BACKUP_DIR"
+ok 'Команды UFW выполнены.'
+printf '  Резервная копия: %s\n' "$BACKUP_DIR"
 title '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'
