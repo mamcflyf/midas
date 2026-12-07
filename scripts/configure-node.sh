@@ -143,11 +143,24 @@ case "$MENU_SELECTED" in
         ;;
 esac
 
+choose_menu 'Нужен мост?' 1 'Да' 'Нет'
+
+case "$MENU_SELECTED" in
+    0)
+        BRIDGE=yes
+        BRIDGE_LABEL='мост включён'
+        ;;
+    1)
+        BRIDGE=no
+        BRIDGE_LABEL='без моста'
+        ;;
+esac
+
 restore_terminal
 trap - EXIT INT TERM
 exec 3>&-
 
-title "$PROJECT · $HYSTERIA_LABEL"
+title "$PROJECT · $HYSTERIA_LABEL · $BRIDGE_LABEL"
 
 umask 077
 mkdir -p "$CONFIG_DIR/.node-config-backups"
@@ -468,7 +481,13 @@ configure_ufw() {
     } && \
     ufw allow from "$NETBIRD_IP" to any port 2222 proto tcp comment 'Netbird' && \
     ufw allow from "$PANEL_IP" to any port 2222 proto tcp comment 'Remnawave' && \
-    ufw allow 9999 comment 'Bridge' && \
+    {
+        if [[ "$BRIDGE" == yes ]]; then
+            ufw allow 9999 comment 'Bridge'
+        else
+            :
+        fi
+    } && \
     ufw allow from "$PANEL_IP" to any port 45876 proto tcp comment 'Beszel' && \
     ufw --force enable && \
     ufw status verbose
@@ -491,8 +510,10 @@ else
 fi
 
 run_step 'Контейнеры перезапущены' 'docker.log' restart_containers
-run_step "UFW настроен · $PROJECT · $HYSTERIA_LABEL" 'ufw.log' configure_ufw
+run_step "UFW настроен · $PROJECT · $HYSTERIA_LABEL · $BRIDGE_LABEL" \
+    'ufw.log' configure_ufw
 
 title 'Готово'
-printf '  %s · %s · %s\n' "$PROJECT" "$DOMAIN" "$HYSTERIA_LABEL"
+printf '  %s · %s\n' "$PROJECT" "$DOMAIN"
+printf '  %s · %s\n' "$HYSTERIA_LABEL" "$BRIDGE_LABEL"
 printf '  Резервная копия и логи: %s\n\n' "$BACKUP_DIR"
