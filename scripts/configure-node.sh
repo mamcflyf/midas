@@ -30,9 +30,7 @@ fail() {
 
 trap 'printf "\nОшибка на строке %s. Установка остановлена.\n" "$LINENO" >&2' ERR
 
-title '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'
-title '       MIDAS / MRM · Node Setup'
-title '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'
+title 'MIDAS / MRM · Node Setup'
 
 [[ $EUID -eq 0 ]] || fail 'Запустите установщик от root.'
 
@@ -44,11 +42,12 @@ done
 [[ -f "$COMPOSE_FILE" ]] || fail "Не найден $COMPOSE_FILE"
 [[ -f "$NGINX_FILE" ]] || fail "Не найден $NGINX_FILE"
 [[ -f /etc/default/ufw ]] || fail 'Не найден /etc/default/ufw.'
+[[ -d /etc/ufw ]] || fail 'Не найден /etc/ufw.'
 
 docker compose version >/dev/null 2>&1 ||
     fail 'Требуется Docker Compose v2.'
 
-# Чтение клавиш из терминала работает и при запуске с GitHub.
+# Отдельный терминал для вопросов при запуске с GitHub.
 exec 3<>/dev/tty || fail 'Для выбора настроек нужен терминал.'
 TTY_STATE="$(stty -g <&3)"
 
@@ -134,23 +133,21 @@ esac
 choose_menu 'Будете добавлять Hysteria2?' 1 'Да' 'Нет'
 
 case "$MENU_SELECTED" in
-    0) HYSTERIA2=yes ;;
-    1) HYSTERIA2=no ;;
+    0)
+        HYSTERIA2=yes
+        HYSTERIA_LABEL='Hysteria2 включена'
+        ;;
+    1)
+        HYSTERIA2=no
+        HYSTERIA_LABEL='без Hysteria2'
+        ;;
 esac
 
 restore_terminal
 trap - EXIT INT TERM
 exec 3>&-
 
-ok "Проект: $PROJECT"
-
-if [[ "$HYSTERIA2" == yes ]]; then
-    ok 'Hysteria2: да'
-else
-    ok 'Hysteria2: нет'
-fi
-
-title 'Резервное копирование'
+title "$PROJECT · $HYSTERIA_LABEL"
 
 umask 077
 mkdir -p "$CONFIG_DIR/.node-config-backups"
@@ -162,16 +159,32 @@ cp -a "$COMPOSE_FILE" "$NGINX_FILE" "$BACKUP_DIR/"
 cp -a /etc/default/ufw "$BACKUP_DIR/ufw-default"
 cp -a /etc/ufw "$BACKUP_DIR/ufw"
 
-ok "Копия: $BACKUP_DIR"
+ok 'Резервная копия сохранена'
 
-title 'Настройка Docker Compose и nginx'
+run_step() {
+    local label="$1"
+    local log_name="$2"
+    shift 2
 
-python3 - "$COMPOSE_FILE" "$NGINX_FILE" <<'PY'
+    printf '  · %s…' "$label"
+
+    if "$@" >"$BACKUP_DIR/$log_name" 2>&1; then
+        printf '\r\033[2K'
+        ok "$label"
+    else
+        printf '\r\033[2K'
+        fail "$label · подробности: $BACKUP_DIR/$log_name"
+    fi
+}
+
+update_configs() {
+    python3 - "$COMPOSE_FILE" "$NGINX_FILE" \
+        "$BACKUP_DIR/domain" <<'PY'
 from pathlib import Path
 import re
 import sys
 
-compose_path, nginx_path = map(Path, sys.argv[1:])
+compose_path, nginx_path, domain_path = map(Path, sys.argv[1:])
 compose = compose_path.read_text(encoding="utf-8")
 nginx = nginx_path.read_text(encoding="utf-8")
 
@@ -237,7 +250,7 @@ if not mount_exists:
     compose = "".join(lines)
 
 
-# Скрыть комментарии и строки для подсчёта фигурных скобок.
+# Скрыть комментарии и строки, сохраняя исходные индексы.
 def masked(text):
     result = list(text)
     quote = None
@@ -339,8 +352,6 @@ hsts = (
     '"max-age=31536000; includeSubDomains" always;'
 )
 
-# Найти директиву HSTS по маске: точка с запятой внутри строки
-# max-age=...; includeSubDomains не считается концом директивы.
 clean_body = masked(body)
 existing = list(re.finditer(
     r"(?m)^[ \t]*add_header[ \t]+Strict-Transport-Security\b[^;]*;",
@@ -407,55 +418,39 @@ if compose != compose_path.read_text(encoding="utf-8"):
 if nginx != nginx_path.read_text(encoding="utf-8"):
     nginx_path.write_text(nginx, encoding="utf-8")
 
-print(f"  Домен: {domain}")
-print("  ✓ Mount сертификатов настроен")
-print("  ✓ HSTS настроен")
-print("  ✓ HTTP → HTTPS настроен")
+domain_path.write_text(domain, encoding="utf-8")
 PY
-
-title 'Проверка конфигурации'
+}
 
 restore_configs() {
     cp -a "$BACKUP_DIR/docker-compose.yml" "$COMPOSE_FILE"
     cp -a "$BACKUP_DIR/nginx.conf" "$NGINX_FILE"
 }
 
-if ! docker compose -f "$COMPOSE_FILE" config --quiet; then
-    restore_configs
-    fail 'Ошибка Compose. Исходные конфиги восстановлены.'
-fi
+check_configs() {
+    docker compose -f "$COMPOSE_FILE" config --quiet || return 1
 
-SERVICES="$(docker compose -f "$COMPOSE_FILE" config --services)"
+    local services
+    services="$(docker compose -f "$COMPOSE_FILE" config --services)" ||
+        return 1
 
-grep -Fxq remnawave-nginx <<< "$SERVICES" ||
-    fail 'Не найден сервис remnawave-nginx.'
+    grep -Fxq remnawave-nginx <<< "$services" || return 1
+    grep -Fxq remnanode <<< "$services" || return 1
 
-grep -Fxq remnanode <<< "$SERVICES" ||
-    fail 'Не найден сервис remnanode.'
+    docker compose -f "$COMPOSE_FILE" run \
+        --rm \
+        --no-deps \
+        --entrypoint nginx \
+        remnawave-nginx \
+        -t -c /etc/nginx/nginx.conf
+}
 
-if ! docker compose -f "$COMPOSE_FILE" run \
-    --rm \
-    --no-deps \
-    --entrypoint nginx \
-    remnawave-nginx \
-    -t -c /etc/nginx/nginx.conf
-then
-    restore_configs
-    fail 'Ошибка nginx. Исходные конфиги восстановлены.'
-fi
-
-ok 'Compose и nginx проверены.'
-
-title 'Перезапуск контейнеров'
-
-docker compose -f "$COMPOSE_FILE" up \
-    -d \
-    --force-recreate \
-    remnawave-nginx remnanode
-
-ok 'Контейнеры remnawave-nginx и remnanode перезапущены.'
-
-title "Настройка UFW · $PROJECT"
+restart_containers() {
+    docker compose -f "$COMPOSE_FILE" up \
+        -d \
+        --force-recreate \
+        remnawave-nginx remnanode
+}
 
 configure_ufw() {
     sed -i 's/^IPV6=no/IPV6=yes/' /etc/default/ufw && \
@@ -479,11 +474,25 @@ configure_ufw() {
     ufw status verbose
 }
 
-configure_ufw || fail "Ошибка настройки UFW. Резервная копия: $BACKUP_DIR"
+run_step 'Конфигурации обновлены' 'config.log' update_configs
 
-title '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'
-ok "Настройка $PROJECT завершена."
-ok 'Конфиги обновлены, контейнеры перезапущены.'
-ok 'Команды UFW выполнены.'
-printf '  Резервная копия: %s\n' "$BACKUP_DIR"
-title '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'
+DOMAIN="$(cat "$BACKUP_DIR/domain")"
+printf '  · Домен: %s\n' "$DOMAIN"
+
+printf '  · Проверка Compose и nginx…'
+
+if check_configs >"$BACKUP_DIR/check.log" 2>&1; then
+    printf '\r\033[2K'
+    ok 'Compose и nginx проверены'
+else
+    restore_configs
+    printf '\r\033[2K'
+    fail "Ошибка проверки · конфиги восстановлены · лог: $BACKUP_DIR/check.log"
+fi
+
+run_step 'Контейнеры перезапущены' 'docker.log' restart_containers
+run_step "UFW настроен · $PROJECT · $HYSTERIA_LABEL" 'ufw.log' configure_ufw
+
+title 'Готово'
+printf '  %s · %s · %s\n' "$PROJECT" "$DOMAIN" "$HYSTERIA_LABEL"
+printf '  Резервная копия и логи: %s\n\n' "$BACKUP_DIR"
