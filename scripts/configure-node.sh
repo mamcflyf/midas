@@ -47,7 +47,7 @@ done
 docker compose version >/dev/null 2>&1 ||
     fail 'Требуется Docker Compose v2.'
 
-# Отдельный терминал для вопросов при запуске с GitHub.
+# Меню читает клавиши из терминала, независимо от способа запуска.
 exec 3<>/dev/tty || fail 'Для выбора настроек нужен терминал.'
 TTY_STATE="$(stty -g <&3)"
 
@@ -186,7 +186,7 @@ run_step() {
         ok "$label"
     else
         printf '\r\033[2K'
-        fail "$label · подробности: $BACKUP_DIR/$log_name"
+        fail "$label · лог: $BACKUP_DIR/$log_name"
     fi
 }
 
@@ -201,7 +201,7 @@ compose_path, nginx_path, domain_path = map(Path, sys.argv[1:])
 compose = compose_path.read_text(encoding="utf-8")
 nginx = nginx_path.read_text(encoding="utf-8")
 
-# Найти сервис remnanode.
+# Сервис remnanode в стандартной структуре Compose.
 lines = compose.splitlines(keepends=True)
 starts = [
     i for i, line in enumerate(lines)
@@ -263,7 +263,7 @@ if not mount_exists:
     compose = "".join(lines)
 
 
-# Скрыть комментарии и строки, сохраняя исходные индексы.
+# Скрываем строки и комментарии, сохраняя исходные индексы.
 def masked(text):
     result = list(text)
     quote = None
@@ -441,28 +441,32 @@ restore_configs() {
 }
 
 check_configs() {
-    docker compose -f "$COMPOSE_FILE" config --quiet || return 1
+    docker compose -f "$COMPOSE_FILE" config --quiet </dev/null ||
+        return 1
 
     local services
-    services="$(docker compose -f "$COMPOSE_FILE" config --services)" ||
+    services="$(docker compose -f "$COMPOSE_FILE" config --services </dev/null)" ||
         return 1
 
     grep -Fxq remnawave-nginx <<< "$services" || return 1
     grep -Fxq remnanode <<< "$services" || return 1
 
+    # Контейнер проверки не получает stdin установщика.
     docker compose -f "$COMPOSE_FILE" run \
         --rm \
         --no-deps \
+        -T \
+        --interactive=false \
         --entrypoint nginx \
         remnawave-nginx \
-        -t -c /etc/nginx/nginx.conf
+        -t -c /etc/nginx/nginx.conf </dev/null
 }
 
 restart_containers() {
     docker compose -f "$COMPOSE_FILE" up \
         -d \
         --force-recreate \
-        remnawave-nginx remnanode
+        remnawave-nginx remnanode </dev/null
 }
 
 configure_ufw() {
@@ -510,8 +514,9 @@ else
 fi
 
 run_step 'Контейнеры перезапущены' 'docker.log' restart_containers
+
 run_step "UFW настроен · $PROJECT · $HYSTERIA_LABEL · $BRIDGE_LABEL" \
-    'ufw.log' configure_ufw
+    'ufw.log' configure_ufw </dev/null
 
 title 'Готово'
 printf '  %s · %s\n' "$PROJECT" "$DOMAIN"
