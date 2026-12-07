@@ -47,7 +47,7 @@ done
 docker compose version >/dev/null 2>&1 ||
     fail 'Требуется Docker Compose v2.'
 
-# Меню читает клавиши из терминала, независимо от способа запуска.
+# Меню читает ввод из терминала независимо от способа запуска.
 exec 3<>/dev/tty || fail 'Для выбора настроек нужен терминал.'
 TTY_STATE="$(stty -g <&3)"
 
@@ -201,7 +201,7 @@ compose_path, nginx_path, domain_path = map(Path, sys.argv[1:])
 compose = compose_path.read_text(encoding="utf-8")
 nginx = nginx_path.read_text(encoding="utf-8")
 
-# Сервис remnanode в стандартной структуре Compose.
+# Найти сервис remnanode.
 lines = compose.splitlines(keepends=True)
 starts = [
     i for i, line in enumerate(lines)
@@ -223,47 +223,54 @@ for i in range(start + 1, len(lines)):
         break
 
 service = lines[start:end]
-mount = "/etc/letsencrypt:/etc/letsencrypt:ro"
 
-mount_exists = any(
-    re.fullmatch(
-        r"""[ \t]*-[ \t]*["']?"""
-        + re.escape(mount)
-        + r"""["']?[ \t]*(?:#.*)?""",
-        line.rstrip("\r\n"),
-    )
-    for line in service
+required_mounts = (
+    "/var/log/remnanode:/var/log/remnanode",
+    "/etc/letsencrypt:/etc/letsencrypt:ro",
 )
 
-if not mount_exists:
-    volume_keys = [
-        i for i, line in enumerate(service)
-        if re.fullmatch(
-            r"    volumes:[ \t]*(?:#.*)?",
+volume_keys = [
+    i for i, line in enumerate(service)
+    if re.fullmatch(
+        r"    volumes:[ \t]*(?:#.*)?",
+        line.rstrip("\r\n"),
+    )
+]
+
+if len(volume_keys) != 1:
+    raise SystemExit("У remnanode не найден стандартный блок volumes.")
+
+volume_start = volume_keys[0]
+volume_end = len(service)
+
+for i in range(volume_start + 1, len(service)):
+    if re.match(r"^    [^\s#]", service[i]):
+        volume_end = i
+        break
+
+# Добавляем недостающие строки, сохраняя все существующие.
+for mount in required_mounts:
+    exists = any(
+        re.fullmatch(
+            r"[ \t]*-[ \t]*[\"']?" + re.escape(mount)
+            + r"[\"']?[ \t]*(?:#.*)?",
             line.rstrip("\r\n"),
         )
-    ]
+        for line in service[volume_start + 1:volume_end]
+    )
 
-    if len(volume_keys) != 1:
-        raise SystemExit("У remnanode не найден стандартный блок volumes.")
+    if not exists:
+        if not service[volume_end - 1].endswith("\n"):
+            service[volume_end - 1] += "\n"
 
-    at = volume_keys[0] + 1
+        service.insert(volume_end, f"      - {mount}\n")
+        volume_end += 1
 
-    while at < len(service):
-        if service[at].strip() and not service[at].lstrip().startswith("#"):
-            if re.match(r"^    [^\s#]", service[at]):
-                break
-        at += 1
-
-    if at > 0 and not service[at - 1].endswith("\n"):
-        service[at - 1] += "\n"
-
-    service.insert(at, f"      - {mount}\n")
-    lines[start:end] = service
-    compose = "".join(lines)
+lines[start:end] = service
+compose = "".join(lines)
 
 
-# Скрываем строки и комментарии, сохраняя исходные индексы.
+# Скрыть комментарии и строки, сохраняя исходные индексы.
 def masked(text):
     result = list(text)
     quote = None
@@ -374,18 +381,35 @@ existing = list(re.finditer(
 if len(existing) > 1:
     raise SystemExit("В HTTPS-блоке несколько директив HSTS.")
 
+# Перенести существующий HSTS рядом с X-Robots-Tag.
 if existing:
     match = existing[0]
-    indent = re.match(r"[ \t]*", body[match.start():]).group()
-    body = body[:match.start()] + indent + hsts + body[match.end():]
-else:
-    name_line = re.search(
-        r"(?m)^([ \t]*)server_name[ \t]+[^;]+;",
+    tail = match.end()
+
+    if body[tail:tail + 1] == "\n":
+        tail += 1
+
+    body = body[:match.start()] + body[tail:]
+
+clean_body = masked(body)
+
+anchor = re.search(
+    r"(?m)^([ \t]*)add_header[ \t]+X-Robots-Tag\b[^;]*;",
+    clean_body,
+)
+
+if not anchor:
+    anchor = re.search(
+        r"(?m)^([ \t]*)index[ \t]+[^;]+;",
         clean_body,
     )
-    indent = name_line.group(1)
-    at = name_line.end()
+
+if anchor:
+    indent = anchor.group(1)
+    at = anchor.end()
     body = body[:at] + "\n" + indent + hsts + body[at:]
+else:
+    body = body.rstrip() + "\n    " + hsts + "\n"
 
 nginx = nginx[:body_start] + body + nginx[body_end:]
 
@@ -451,7 +475,7 @@ check_configs() {
     grep -Fxq remnawave-nginx <<< "$services" || return 1
     grep -Fxq remnanode <<< "$services" || return 1
 
-    # Контейнер проверки не получает stdin установщика.
+    # Отключаем stdin, чтобы контейнер не читал ввод установщика.
     docker compose -f "$COMPOSE_FILE" run \
         --rm \
         --no-deps \
@@ -497,10 +521,19 @@ configure_ufw() {
     ufw status verbose
 }
 
-run_step 'Конфигурации обновлены' 'config.log' update_configs
+printf '  · Обновление конфигураций…'
+
+if update_configs >"$BACKUP_DIR/config.log" 2>&1; then
+    printf '\r\033[2K'
+    ok 'Конфигурации обновлены'
+else
+    restore_configs
+    printf '\r\033[2K'
+    fail "Ошибка правки · конфиги восстановлены · лог: $BACKUP_DIR/config.log"
+fi
 
 DOMAIN="$(cat "$BACKUP_DIR/domain")"
-printf '  · Домен: %s\n' "$DOMAIN"
+ok "Домен: $DOMAIN"
 
 printf '  · Проверка Compose и nginx…'
 
