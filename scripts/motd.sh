@@ -5,35 +5,34 @@ set -euo pipefail
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly CONFIG_FILE="/etc/dist-motd.conf"
 readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
-readonly APT_CONF_FILE="/etc/apt/apt.conf.d/99force-ipv4"
 readonly CMD_MOTD="/usr/local/bin/motd"
 readonly CMD_SETTINGS="/usr/local/bin/motd-set"
-
-readonly BACKUP_ROOT="/opt/motd/complete-backup"
-readonly INSTALL_MARKER="/opt/motd/custom_motd_installed"
-
-readonly DIRECTORIES_TO_BACKUP=(
-    "/etc/update-motd.d"
-    "/etc/pam.d"
-    "/etc/ssh"
-    "/usr/local/bin"
-)
-
+readonly STATE_DIR="/opt/motd"
+readonly INSTALL_MARKER="/opt/motd/midas-motd-v2"
+readonly LEGACY_MARKER="/opt/motd/custom_motd_installed"
+readonly LEGACY_BACKUP="/opt/motd/complete-backup"
 readonly APT_GET="/usr/bin/apt-get"
-readonly FIND="/usr/bin/find"
 readonly CHMOD="/bin/chmod"
 readonly MKDIR="/bin/mkdir"
-readonly SYSTEMCTL="/bin/systemctl"
-readonly SED="/bin/sed"
-readonly GREP="/bin/grep"
-readonly LN="/bin/ln"
-readonly RM="/bin/rm"
-readonly CP="/bin/cp"
-readonly MV="/bin/mv"
-readonly LS="/bin/ls"
-readonly DATE="/bin/date"
-readonly TAR="/bin/tar"
-readonly RSYNC="/usr/bin/rsync"
+
+build_dir=""
+publish_tmp=""
+cleanup_staging() {
+    [[ -z "$publish_tmp" ]] || rm -f -- "$publish_tmp"
+    if [[ -n "$build_dir" ]]; then
+        rm -f -- "$build_dir/"{config,hook,motd,motd-set,marker}
+        rmdir -- "$build_dir"
+    fi
+}
+trap cleanup_staging EXIT
+
+publish_file() {
+    local source="$1" destination="$2" mode="$3"
+    publish_tmp=$(mktemp -- "${destination%/*}/.midas-motd.XXXXXXXX")
+    install -m "$mode" -- "$source" "$publish_tmp"
+    mv -fT -- "$publish_tmp" "$destination"
+    publish_tmp=""
+}
 
 INSTALLER_LANG="ru"
 
@@ -57,35 +56,10 @@ select_language() {
 
 load_language_strings() {
     if [[ "${INSTALLER_LANG}" == "en" ]]; then
-        L_REINSTALL_DETECTED="Existing custom MOTD installation detected"
-        L_REINSTALL_PROMPT="Do you want to reinstall? (this will completely remove the current installation and create a new one)"
-        L_REINSTALL_CONFIRM="Continue? [y/N]: "
-        L_REINSTALL_CONFIRMED="User confirmed reinstall"
-        L_REINSTALL_DONE="Previous installation fully removed, continuing..."
         L_INSTALL_CANCELLED="Installation cancelled by user"
         L_ROOT_REQUIRED="Script must be run as superuser"
         L_DEBIAN_ONLY="This script is intended for Debian/Ubuntu systems only"
         L_CMD_NOT_FOUND="Command not found or unavailable"
-        L_BACKUP_START="Creating full directory backup..."
-        L_BACKUP_DIR="Creating full backup of directory"
-        L_BACKUP_SAVED="Backup saved"
-        L_BACKUP_NOT_FOUND="Directory not found for backup"
-        L_BACKUP_DONE="Full directory backup completed"
-        L_BACKUP_FILE="File saved to backup"
-        L_RESTORE_START="Restoring directories from backup..."
-        L_RESTORE_NO_BACKUP="Backups not found. Cannot restore."
-        L_RESTORE_DIR="Restoring directory"
-        L_RESTORE_DIR_DONE="Directory restored"
-        L_RESTORE_DIR_MISSING="Backup not found for directory"
-        L_RESTORE_FILE="File restored"
-        L_RESTORE_DONE="Full directory restore completed"
-        L_CLEANUP_START="Cleaning up all custom MOTD traces..."
-        L_CLEANUP_DONE="Full cleanup completed"
-        L_REGEN_START="Force regenerating standard MOTD..."
-        L_REGEN_DONE="Standard MOTD regeneration completed"
-        L_UNINSTALL_START="Performing full removal of custom MOTD..."
-        L_UNINSTALL_DONE="Full removal completed, system restored"
-        L_ERROR_ROLLBACK="An error occurred during installation. Rolling back..."
         L_DEPS_START="Installing dependencies..."
         L_DEPS_UPDATE_FAIL="Failed to update package list, continuing installation"
         L_DEPS_INSTALL_FAIL="Failed to install required packages"
@@ -97,50 +71,17 @@ load_language_strings() {
         L_SETTINGS_CMD_FAIL="Failed to create settings command"
         L_MOTD_CMD_START="Creating MOTD launch command..."
         L_MOTD_CMD_FAIL="Failed to create MOTD launch command"
-        L_PAM_START="Configuring PAM and SSH for MOTD..."
-        L_SSH_RESTART_FAIL="Failed to restart SSH"
-        L_FINALIZE_START="Finalizing setup..."
-        L_INSTALL_START="Starting custom MOTD installation with full directory backup..."
-        L_INSTALL_DONE="Installation completed successfully!"
+        L_INSTALL_DONE="MIDAS MOTD files installed."
         L_BANNER_TITLE="Custom MOTD installed!"
         L_BANNER_COMMANDS="Available commands:"
         L_BANNER_MOTD="  motd         - Show MOTD"
         L_BANNER_SET="  motd-set     - Settings and management"
-        L_BANNER_BACKUPS="Full directory backups"
         L_BANNER_REMOVE="To remove: motd-set -> Remove"
-        L_BANNER_TZ="To change your VPS local timezone for correct time display in MOTD,"
-        L_BANNER_TZ_CMD="run:"
-        L_BANNER_TZ_NOTE="This example sets Moscow timezone UTC+3"
     else
-        L_REINSTALL_DETECTED="Обнаружена существующая установка кастомного MOTD"
-        L_REINSTALL_PROMPT="Хотите переустановить? (это полностью удалит текущую установку и создаст новую)"
-        L_REINSTALL_CONFIRM="Продолжить? [y/N]: "
-        L_REINSTALL_CONFIRMED="Пользователь подтвердил переустановку"
-        L_REINSTALL_DONE="Предыдущая установка полностью удалена, продолжаем установку..."
         L_INSTALL_CANCELLED="Установка отменена пользователем"
         L_ROOT_REQUIRED="Скрипт должен выполняться с правами суперпользователя"
         L_DEBIAN_ONLY="Скрипт предназначен только для систем Debian/Ubuntu"
         L_CMD_NOT_FOUND="Команда не найдена или недоступна"
-        L_BACKUP_START="Создание полного бэкапа директорий..."
-        L_BACKUP_DIR="Создание полного бэкапа директории"
-        L_BACKUP_SAVED="Бэкап сохранен"
-        L_BACKUP_NOT_FOUND="Не найдена директория для бэкапа"
-        L_BACKUP_DONE="Полный бэкап директорий завершен"
-        L_BACKUP_FILE="Файл сохранен в бэкап"
-        L_RESTORE_START="Полное восстановление директорий из бэкапа..."
-        L_RESTORE_NO_BACKUP="Бэкапы не найдены. Невозможно выполнить восстановление."
-        L_RESTORE_DIR="Восстановление директории"
-        L_RESTORE_DIR_DONE="Директория восстановлена"
-        L_RESTORE_DIR_MISSING="Бэкап директории не найден"
-        L_RESTORE_FILE="Файл восстановлен"
-        L_RESTORE_DONE="Полное восстановление директорий завершено"
-        L_CLEANUP_START="Полная очистка всех следов кастомного MOTD..."
-        L_CLEANUP_DONE="Полная очистка завершена"
-        L_REGEN_START="Принудительная регенерация стандартного MOTD..."
-        L_REGEN_DONE="Регенерация стандартного MOTD завершена"
-        L_UNINSTALL_START="Выполняется полное удаление кастомного MOTD..."
-        L_UNINSTALL_DONE="Полное удаление завершено, система восстановлена"
-        L_ERROR_ROLLBACK="Произошла ошибка во время установки. Выполняется полный откат..."
         L_DEPS_START="Установка зависимостей..."
         L_DEPS_UPDATE_FAIL="Не удалось обновить список пакетов, продолжаем установку"
         L_DEPS_INSTALL_FAIL="Не удалось установить необходимые пакеты"
@@ -152,20 +93,12 @@ load_language_strings() {
         L_SETTINGS_CMD_FAIL="Не удалось создать команду настройки"
         L_MOTD_CMD_START="Создание команды запуска MOTD..."
         L_MOTD_CMD_FAIL="Не удалось создать команду запуска MOTD"
-        L_PAM_START="Настройка PAM и SSH для MOTD..."
-        L_SSH_RESTART_FAIL="Не удалось перезапустить SSH"
-        L_FINALIZE_START="Завершаем настройку..."
-        L_INSTALL_START="Начинается установка кастомного MOTD с полным бэкапом директорий..."
-        L_INSTALL_DONE="Установка завершена успешно!"
+        L_INSTALL_DONE="Файлы MIDAS MOTD установлены."
         L_BANNER_TITLE="Кастомный MOTD установлен!"
         L_BANNER_COMMANDS="Доступные команды:"
         L_BANNER_MOTD="  motd         - Показать MOTD"
         L_BANNER_SET="  motd-set     - Настройки и управление"
-        L_BANNER_BACKUPS="Полные бэкапы директорий"
         L_BANNER_REMOVE="Для удаления: motd-set -> Удалить"
-        L_BANNER_TZ="Для смены локального времени VPS и комфортного отображения в MOTD,"
-        L_BANNER_TZ_CMD="введите команду:"
-        L_BANNER_TZ_NOTE="Данный пример установит московский часовой пояс UTC+3"
     fi
 }
 
@@ -219,202 +152,6 @@ log_error() {
     echo "[!] Error: $*" >&2
 }
 
-check_backup_exists() {
-    [[ -f "${INSTALL_MARKER}" ]] && [[ -d "${BACKUP_ROOT}" ]]
-}
-
-create_complete_directory_backup() {
-    log_info "${L_BACKUP_START}"
-    
-    "${MKDIR}" -p "${BACKUP_ROOT}"
-    "${CHMOD}" 700 "${BACKUP_ROOT}"
-    
-    for dir in "${DIRECTORIES_TO_BACKUP[@]}"; do
-        if [[ -d "${dir}" ]]; then
-            local backup_name=$(echo "${dir}" | "${SED}" 's|/|_|g' | "${SED}" 's|^_||')
-            local backup_path="${BACKUP_ROOT}/${backup_name}"
-            
-            log_info "${L_BACKUP_DIR}: ${dir}"
-            
-            if command -v rsync >/dev/null 2>&1; then
-                "${RSYNC}" -a --delete "${dir}/" "${backup_path}/"
-            else
-                "${RM}" -rf "${backup_path}" 2>/dev/null || true
-                "${CP}" -a "${dir}" "${backup_path}"
-            fi
-            
-            log_info "${L_BACKUP_SAVED}: ${backup_path}"
-        else
-            log_warn "${L_BACKUP_NOT_FOUND}: ${dir}"
-        fi
-    done
-    
-    local important_files=(
-        "/etc/motd"
-        "/etc/bash.bashrc"
-    )
-    
-    for file in "${important_files[@]}"; do
-        if [[ -f "${file}" ]] || [[ -L "${file}" ]]; then
-            local backup_name=$(echo "${file}" | "${SED}" 's|/|_|g' | "${SED}" 's|^_||')
-            "${CP}" -a "${file}" "${BACKUP_ROOT}/${backup_name}" 2>/dev/null || true
-            log_info "${L_BACKUP_FILE}: ${file}"
-        fi
-    done
-    
-    "${DATE}" > "${INSTALL_MARKER}"
-    
-    log_info "${L_BACKUP_DONE}: ${BACKUP_ROOT}"
-}
-
-restore_complete_directories() {
-    log_info "${L_RESTORE_START}"
-    
-    if ! check_backup_exists; then
-        log_error "${L_RESTORE_NO_BACKUP}"
-        return 1
-    fi
-    
-    for dir in "${DIRECTORIES_TO_BACKUP[@]}"; do
-        local backup_name=$(echo "${dir}" | "${SED}" 's|/|_|g' | "${SED}" 's|^_||')
-        local backup_path="${BACKUP_ROOT}/${backup_name}"
-        
-        if [[ -d "${backup_path}" ]]; then
-            log_info "${L_RESTORE_DIR}: ${dir}"
-            
-            "${RM}" -rf "${dir}" 2>/dev/null || true
-            "${MKDIR}" -p "$(dirname "${dir}")"
-            
-            if command -v rsync >/dev/null 2>&1; then
-                "${RSYNC}" -a --delete "${backup_path}/" "${dir}/"
-            else
-                "${CP}" -a "${backup_path}" "${dir}"
-            fi
-            
-            log_info "${L_RESTORE_DIR_DONE}: ${dir}"
-        else
-            log_warn "${L_RESTORE_DIR_MISSING}: ${backup_path}"
-        fi
-    done
-    
-    local important_files=(
-        "/etc/motd"
-        "/etc/bash.bashrc"
-    )
-    
-    for file in "${important_files[@]}"; do
-        local backup_name=$(echo "${file}" | "${SED}" 's|/|_|g' | "${SED}" 's|^_||')
-        local backup_file="${BACKUP_ROOT}/${backup_name}"
-        
-        if [[ -f "${backup_file}" ]] || [[ -L "${backup_file}" ]]; then
-            "${RM}" -f "${file}" 2>/dev/null || true
-            "${CP}" -a "${backup_file}" "${file}"
-            log_info "${L_RESTORE_FILE}: ${file}"
-        fi
-    done
-    
-    log_info "${L_RESTORE_DONE}"
-}
-
-complete_cleanup() {
-    log_info "${L_CLEANUP_START}"
-    
-    local custom_files=(
-        "${CONFIG_FILE}"
-        "${MOTD_SCRIPT}"
-        "${CMD_MOTD}"
-        "${CMD_SETTINGS}"
-        "${APT_CONF_FILE}"
-    )
-    
-    for file in "${custom_files[@]}"; do
-        "${RM}" -f "${file}" 2>/dev/null || true
-    done
-    
-    local cache_files=(
-        "/var/run/motd"
-        "/var/run/motd.dynamic"
-        "/run/motd"
-        "/run/motd.dynamic"
-        "/var/lib/update-notifier/updates-available"
-    )
-    
-    for cache_file in "${cache_files[@]}"; do
-        "${RM}" -f "${cache_file}" 2>/dev/null || true
-    done
-    
-    if "${SYSTEMCTL}" is-active ssh >/dev/null 2>&1; then
-        "${SYSTEMCTL}" reload ssh 2>/dev/null || true
-    elif "${SYSTEMCTL}" is-active sshd >/dev/null 2>&1; then
-        "${SYSTEMCTL}" reload sshd 2>/dev/null || true
-    fi
-    
-    log_info "${L_CLEANUP_DONE}"
-}
-
-force_regenerate_standard_motd() {
-    log_info "${L_REGEN_START}"
-    
-    if command -v apt >/dev/null 2>&1; then
-        apt list --upgradable > /dev/null 2>&1 || true
-        
-        if [[ -x "/usr/lib/update-notifier/apt-check" ]]; then
-            /usr/lib/update-notifier/apt-check 2>&1 | head -1 > /var/lib/update-notifier/updates-available || true
-        fi
-    fi
-    
-    if [[ -d "/etc/update-motd.d" ]]; then
-        if command -v run-parts >/dev/null 2>&1; then
-            local temp_motd=$(mktemp)
-            run-parts --lsbsysinit /etc/update-motd.d/ > "${temp_motd}" 2>/dev/null || true
-            
-            if [[ -s "${temp_motd}" ]]; then
-                "${CP}" "${temp_motd}" "/var/run/motd.dynamic"
-                "${CHMOD}" 644 "/var/run/motd.dynamic"
-                "${CP}" "${temp_motd}" "/run/motd.dynamic" 2>/dev/null || true
-            fi
-            
-            "${RM}" -f "${temp_motd}"
-        fi
-    fi
-    
-    if "${SYSTEMCTL}" list-unit-files | grep -q "motd-news"; then
-        "${SYSTEMCTL}" restart motd-news.timer 2>/dev/null || true
-    fi
-    
-    log_info "${L_REGEN_DONE}"
-}
-
-complete_uninstall() {
-    log_info "${L_UNINSTALL_START}"
-    
-    complete_cleanup
-    restore_complete_directories
-    force_regenerate_standard_motd
-    
-    "${RM}" -rf "/opt/motd"
-    
-    log_info "${L_UNINSTALL_DONE}"
-}
-
-cleanup_on_error() {
-    log_error "${L_ERROR_ROLLBACK}"
-    
-    if check_backup_exists; then
-        complete_uninstall
-    else
-        complete_cleanup
-    fi
-    
-    exit 1
-}
-
-trap cleanup_on_error ERR
-
-select_language
-load_language_strings
-select_theme
-
 check_root() {
     if [[ "${EUID}" -ne 0 ]]; then
         log_error "${L_ROOT_REQUIRED}"
@@ -423,29 +160,35 @@ check_root() {
 }
 
 check_existing_installation() {
-    if check_backup_exists; then
-        log_warn "${L_REINSTALL_DETECTED}"
-        echo "${L_REINSTALL_PROMPT}"
-        
-        local response
-        if [[ -t 0 ]]; then
-            echo -n "${L_REINSTALL_CONFIRM}"
-            read -r response
-        else
-            echo -n "${L_REINSTALL_CONFIRM}" > /dev/tty
-            read -r response < /dev/tty
+    local file response existing=false managed=false
+    if [[ -f "$INSTALL_MARKER" ]] || [[ -f "$LEGACY_MARKER" && -d "$LEGACY_BACKUP" ]]; then
+        managed=true
+    fi
+    for file in "$MOTD_SCRIPT" "$CMD_MOTD" "$CMD_SETTINGS" "$CONFIG_FILE" "$INSTALL_MARKER"; do
+        if [[ -L "$file" || ( -e "$file" && ! -f "$file" ) ]]; then
+            log_error "Refusing to overwrite an unexpected file: $file"
+            exit 1
         fi
-        
+    done
+    for file in "$MOTD_SCRIPT" "$CMD_MOTD" "$CMD_SETTINGS"; do
+        if [[ -f "$file" ]]; then
+            if ! "$managed"; then
+                log_error "File exists without a MIDAS MOTD marker: $file"
+                exit 1
+            fi
+            existing=true
+        fi
+    done
+    if "$existing"; then
+        log_warn "Existing MIDAS MOTD installation"
+        if [[ -t 0 ]]; then
+            read -r -p "Обновить файлы MIDAS MOTD, сохранив настройки? / Update MIDAS MOTD and keep settings? [y/N]: " response
+        else
+            read -r -p "Update MIDAS MOTD and keep settings? [y/N]: " response </dev/tty
+        fi
         case "${response,,}" in
-            y|yes|да|д)
-                log_info "${L_REINSTALL_CONFIRMED}"
-                complete_uninstall
-                log_info "${L_REINSTALL_DONE}"
-                ;;
-            *)
-                log_info "${L_INSTALL_CANCELLED}"
-                exit 0
-                ;;
+            y|yes|да|д) ;;
+            *) log_info "Cancelled"; exit 0 ;;
         esac
     fi
 }
@@ -456,7 +199,7 @@ validate_system() {
         exit 1
     fi
     
-    local required_commands=("${APT_GET}" "${SED}" "${GREP}" "${CHMOD}" "${TAR}")
+    local required_commands=("${APT_GET}" "${CHMOD}")
     for cmd in "${required_commands[@]}"; do
         if [[ ! -x "${cmd}" ]]; then
             log_error "${L_CMD_NOT_FOUND}: ${cmd}"
@@ -466,28 +209,22 @@ validate_system() {
 }
 
 install_dependencies() {
+    local -a packages=()
+    command -v uptime >/dev/null 2>&1 || packages+=(procps)
+    command -v lsb_release >/dev/null 2>&1 || packages+=(lsb-release)
+    [[ -x /usr/bin/whiptail ]] || packages+=(whiptail)
+    command -v curl >/dev/null 2>&1 || packages+=(curl)
+    command -v lsblk >/dev/null 2>&1 || packages+=(util-linux)
+    (( ${#packages[@]} )) || return 0
     log_info "${L_DEPS_START}"
-    
-    if [[ ! -f "${APT_CONF_FILE}" ]]; then
-        echo 'Acquire::ForceIPv4 "true";' > "${APT_CONF_FILE}"
-        "${CHMOD}" 644 "${APT_CONF_FILE}"
-    fi
-    
-    if ! "${APT_GET}" update -qq; then
-        log_warn "${L_DEPS_UPDATE_FAIL}"
-    fi
-    
-    local packages=("procps" "lsb-release" "whiptail" "rsync" "curl" "util-linux")
-    if ! "${APT_GET}" install -y "${packages[@]}" > /dev/null; then
-        log_error "${L_DEPS_INSTALL_FAIL}"
-        exit 1
-    fi
+    "${APT_GET}" update -qq || log_warn "${L_DEPS_UPDATE_FAIL}"
+    "${APT_GET}" install -y "${packages[@]}" >/dev/null
 }
 
 create_config() {
     log_info "${L_CONFIG_START}"
     
-    cat > "${CONFIG_FILE}" << EOF
+    cat > "$build_dir/config" << EOF
 MOTDSET_LANG=${INSTALLER_LANG}
 COLOR_THEME=${THEME_CHOICE}
 SHOW_LOGO=true
@@ -512,9 +249,9 @@ SERVICES=()
 
 EOF
     
-    "${CHMOD}" 644 "${CONFIG_FILE}"
+    "${CHMOD}" 644 "$build_dir/config"
     
-    if [[ ! -f "${CONFIG_FILE}" ]]; then
+    if [[ ! -f "$build_dir/config" ]]; then
         log_error "${L_CONFIG_FAIL}"
         exit 1
     fi
@@ -523,9 +260,8 @@ EOF
 create_motd_script() {
     log_info "${L_MOTD_SCRIPT_START}"
     
-    "${MKDIR}" -p /etc/update-motd.d
     
-    cat > "${MOTD_SCRIPT}" << 'MOTD_EOF'
+    cat > "$build_dir/hook" << 'MOTD_EOF'
 #!/bin/bash
 
 if [[ -f "/etc/dist-motd.conf" ]]; then
@@ -1166,9 +902,9 @@ else
 fi
 MOTD_EOF
 
-    "${CHMOD}" 755 "${MOTD_SCRIPT}"
+    "${CHMOD}" 755 "$build_dir/hook"
     
-    if [[ ! -x "${MOTD_SCRIPT}" ]]; then
+    if [[ ! -x "$build_dir/hook" ]]; then
         log_error "${L_MOTD_SCRIPT_FAIL}"
         exit 1
     fi
@@ -1177,20 +913,12 @@ MOTD_EOF
 create_settings_command() {
     log_info "${L_SETTINGS_CMD_START}"
     
-    cat > "${CMD_SETTINGS}" << SETTINGS_EOF
+    cat > "$build_dir/motd-set" << SETTINGS_EOF
 #!/bin/bash
 
 readonly CONFIG="/etc/dist-motd.conf"
 readonly WHIPTAIL="/usr/bin/whiptail"
-readonly BACKUP_ROOT="/opt/motd/complete-backup"
-readonly INSTALL_MARKER="/opt/motd/custom_motd_installed"
-
-readonly DIRECTORIES_TO_BACKUP=(
-    "/etc/update-motd.d"
-    "/etc/pam.d"
-    "/etc/ssh"
-    "/usr/local/bin"
-)
+readonly INSTALL_MARKER="/opt/motd/midas-motd-v2"
 
 load_motdset_lang() {
     local lang="\${1:-ru}"
@@ -1199,7 +927,7 @@ load_motdset_lang() {
         MS_MENU_PROMPT="Choose action:"
         MS_MENU_CONFIGURE="Configure MOTD display"
         MS_MENU_SERVICES="Configure Services Status"
-        MS_MENU_UNINSTALL="Remove custom MOTD (with full restore)"
+        MS_MENU_UNINSTALL="Remove MIDAS MOTD"
         MS_MENU_STATUS="Show installation status"
         MS_MENU_EXIT="Exit"
         MS_DISPLAY_TITLE="MOTD Display Settings"
@@ -1223,26 +951,16 @@ load_motdset_lang() {
         MS_SERVICES_BACK="Back"
         MS_SERVICES_UPDATED="Services display option updated! Reconnect to apply changes."
         MS_UNINSTALL_TITLE="Confirm removal"
-        MS_UNINSTALL_WARN="WARNING!\n\nThis will completely remove the custom MOTD and restore the system from a full directory backup.\n\nAre you sure?"
-        MS_UNINSTALL_STEP1="Cleaning up custom files..."
-        MS_UNINSTALL_STEP2="Restoring directories..."
-        MS_UNINSTALL_STEP3="Regenerating MOTD..."
-        MS_UNINSTALL_STEP4="Restarting services..."
-        MS_UNINSTALL_STEP5="Finishing..."
-        MS_UNINSTALL_GAUGE="Performing full removal..."
-        MS_UNINSTALL_TITLE_GAUGE="Removing MOTD"
-        MS_UNINSTALL_SUCCESS="Custom MOTD fully removed!\n\nSystem restored from full backup."
+        MS_UNINSTALL_WARN="Remove the MIDAS MOTD commands and login hook? Settings and old backups are kept."
+        MS_UNINSTALL_SUCCESS="MIDAS MOTD removed. Settings and old backups were kept."
         MS_UNINSTALL_ERROR="An error occurred during removal!"
-        MS_UNINSTALL_NO_BACKUP="Backups not found!\nRemoval is not possible."
         MS_STATUS_TITLE="Installation status"
         MS_STATUS_INSTALLED="Custom MOTD installed"
-        MS_STATUS_BACKUPS="Full directory backups"
         MS_STATUS_CONFIG="Configuration file"
         MS_STATUS_SCRIPT_ACTIVE="MOTD script active"
         MS_STATUS_SCRIPT_INACTIVE="MOTD script inactive"
         MS_STATUS_INSTALLED_DATE="Installed"
         MS_STATUS_NOT_INSTALLED="Custom MOTD not installed"
-        MS_STATUS_NO_BACKUPS="Backups not found"
         MS_ERROR_NO_CONFIG="Configuration file not found"
         MS_ERROR_ROOT="Root privileges required.\n\nRun with sudo."
         MS_ERROR_NO_WHIPTAIL="whiptail is not installed"
@@ -1271,7 +989,7 @@ load_motdset_lang() {
         MS_MENU_PROMPT="Выберите действие:"
         MS_MENU_CONFIGURE="Настроить отображение MOTD"
         MS_MENU_SERVICES="Настроить Services Status"
-        MS_MENU_UNINSTALL="Удалить кастомный MOTD (с полным восстановлением)"
+        MS_MENU_UNINSTALL="Удалить MIDAS MOTD"
         MS_MENU_STATUS="Показать статус установки"
         MS_MENU_EXIT="Выход"
         MS_DISPLAY_TITLE="MOTD Display Settings"
@@ -1295,26 +1013,16 @@ load_motdset_lang() {
         MS_SERVICES_BACK="Назад"
         MS_SERVICES_UPDATED="Опция отображения статуса сервисов обновлена! Чтобы изменения вступили в силу, переподключитесь."
         MS_UNINSTALL_TITLE="Подтверждение удаления"
-        MS_UNINSTALL_WARN="ВНИМАНИЕ!\n\nЭто действие полностью удалит кастомный MOTD и восстановит систему из полного бэкапа директорий.\n\nВы уверены?"
-        MS_UNINSTALL_STEP1="Очистка кастомных файлов..."
-        MS_UNINSTALL_STEP2="Восстановление директорий..."
-        MS_UNINSTALL_STEP3="Регенерация MOTD..."
-        MS_UNINSTALL_STEP4="Перезапуск служб..."
-        MS_UNINSTALL_STEP5="Завершение..."
-        MS_UNINSTALL_GAUGE="Выполняется полное удаление..."
-        MS_UNINSTALL_TITLE_GAUGE="Удаление MOTD"
-        MS_UNINSTALL_SUCCESS="Кастомный MOTD полностью удален!\n\nСистема восстановлена из полного бэкапа."
+        MS_UNINSTALL_WARN="Удалить команды и сценарий входа MIDAS MOTD? Настройки и старые копии сохранятся."
+        MS_UNINSTALL_SUCCESS="MIDAS MOTD удалён. Настройки и старые копии сохранены."
         MS_UNINSTALL_ERROR="Произошла ошибка при удалении!"
-        MS_UNINSTALL_NO_BACKUP="Бэкапы не найдены!\nУдаление невозможно."
         MS_STATUS_TITLE="Статус установки"
         MS_STATUS_INSTALLED="Установлен кастомный MOTD"
-        MS_STATUS_BACKUPS="Полные бэкапы директорий"
         MS_STATUS_CONFIG="Конфигурационный файл"
         MS_STATUS_SCRIPT_ACTIVE="MOTD скрипт активен"
         MS_STATUS_SCRIPT_INACTIVE="MOTD скрипт неактивен"
         MS_STATUS_INSTALLED_DATE="Установлен"
         MS_STATUS_NOT_INSTALLED="Кастомный MOTD не установлен"
-        MS_STATUS_NO_BACKUPS="Бэкапы не найдены"
         MS_ERROR_NO_CONFIG="Конфигурационный файл не найден"
         MS_ERROR_ROOT="Требуются права суперпользователя.\n\nЗапустите с sudo."
         MS_ERROR_NO_WHIPTAIL="whiptail не установлен"
@@ -1345,102 +1053,11 @@ _MOTDSET_LANG="\$(grep '^MOTDSET_LANG=' "\${CONFIG}" 2>/dev/null | cut -d= -f2 |
 [[ -z "\${_MOTDSET_LANG}" ]] && _MOTDSET_LANG="ru"
 load_motdset_lang "\${_MOTDSET_LANG}"
 
-check_backup_exists() {
-    [[ -f "\${INSTALL_MARKER}" ]] && [[ -d "\${BACKUP_ROOT}" ]]
-}
-
-restore_complete_directories() {
-    echo "[+] Restoring directories from backup..."
-    
-    if ! check_backup_exists; then
-        echo "[!] Backups not found."
-        return 1
-    fi
-    
-    for dir in "\${DIRECTORIES_TO_BACKUP[@]}"; do
-        local backup_name=\$(echo "\${dir}" | /bin/sed 's|/|_|g' | /bin/sed 's|^_||')
-        local backup_path="\${BACKUP_ROOT}/\${backup_name}"
-        
-        if [[ -d "\${backup_path}" ]]; then
-            /bin/rm -rf "\${dir}" 2>/dev/null || true
-            /bin/mkdir -p "\$(dirname "\${dir}")"
-            
-            if command -v rsync >/dev/null 2>&1; then
-                /usr/bin/rsync -a --delete "\${backup_path}/" "\${dir}/"
-            else
-                /bin/cp -a "\${backup_path}" "\${dir}"
-            fi
-        fi
-    done
-    
-    local important_files=("/etc/motd" "/etc/bash.bashrc")
-    for file in "\${important_files[@]}"; do
-        local backup_name=\$(echo "\${file}" | /bin/sed 's|/|_|g' | /bin/sed 's|^_||')
-        local backup_file="\${BACKUP_ROOT}/\${backup_name}"
-        
-        if [[ -f "\${backup_file}" ]] || [[ -L "\${backup_file}" ]]; then
-            /bin/rm -f "\${file}" 2>/dev/null || true
-            /bin/cp -a "\${backup_file}" "\${file}"
-        fi
-    done
-}
-
-force_regenerate_standard_motd() {
-    local cache_files=("/var/run/motd" "/var/run/motd.dynamic" "/run/motd" "/run/motd.dynamic")
-    for cache_file in "\${cache_files[@]}"; do
-        /bin/rm -f "\${cache_file}" 2>/dev/null || true
-    done
-    
-    if command -v apt >/dev/null 2>&1; then
-        apt list --upgradable > /dev/null 2>&1 || true
-        if [[ -x "/usr/lib/update-notifier/apt-check" ]]; then
-            /usr/lib/update-notifier/apt-check 2>&1 | head -1 > /var/lib/update-notifier/updates-available || true
-        fi
-    fi
-    
-    if [[ -d "/etc/update-motd.d" ]]; then
-        if command -v run-parts >/dev/null 2>&1; then
-            local temp_motd=\$(mktemp)
-            run-parts --lsbsysinit /etc/update-motd.d/ > "\${temp_motd}" 2>/dev/null || true
-            if [[ -s "\${temp_motd}" ]]; then
-                /bin/cp "\${temp_motd}" "/var/run/motd.dynamic"
-                /bin/chmod 644 "/var/run/motd.dynamic"
-                /bin/cp "\${temp_motd}" "/run/motd.dynamic" 2>/dev/null || true
-            fi
-            /bin/rm -f "\${temp_motd}"
-        fi
-    fi
-}
-
-complete_cleanup() {
-    local custom_files=(
-        "/etc/dist-motd.conf"
-        "/etc/update-motd.d/00-dist-motd"
-        "/usr/local/bin/motd"
-        "/usr/local/bin/motd-set"
-        "/etc/apt/apt.conf.d/99force-ipv4"
-    )
-    for file in "\${custom_files[@]}"; do
-        /bin/rm -f "\${file}" 2>/dev/null || true
-    done
-    local cache_files=("/var/run/motd" "/var/run/motd.dynamic" "/run/motd" "/run/motd.dynamic")
-    for cache_file in "\${cache_files[@]}"; do
-        /bin/rm -f "\${cache_file}" 2>/dev/null || true
-    done
-}
-
 uninstall_custom_motd() {
-    complete_cleanup
-    restore_complete_directories
-    force_regenerate_standard_motd
-    
-    if /bin/systemctl is-active ssh >/dev/null 2>&1; then
-        /bin/systemctl reload ssh 2>/dev/null || true
-    elif /bin/systemctl is-active sshd >/dev/null 2>&1; then
-        /bin/systemctl reload sshd 2>/dev/null || true
-    fi
-    
-    /bin/rm -rf "/opt/motd"
+    [[ -f "\${INSTALL_MARKER}" ]] || return 1
+    # Keep settings and any backup from the old installer.
+    /bin/rm -f -- /etc/update-motd.d/00-dist-motd /usr/local/bin/motd /usr/local/bin/motd-set || return 1
+    /bin/rm -f -- "\${INSTALL_MARKER}"
 }
 
 check_setting() {
@@ -1701,41 +1318,19 @@ edit_services_list() {
 }
 
 confirm_uninstall() {
-    if ! check_backup_exists; then
-        "\${WHIPTAIL}" --title "Error" --msgbox "\${MS_UNINSTALL_NO_BACKUP}" 10 60
-        return
+    "\${WHIPTAIL}" --title "\${MS_UNINSTALL_TITLE}" --yesno "\${MS_UNINSTALL_WARN}" 12 70 || return 0
+    if uninstall_custom_motd; then
+        "\${WHIPTAIL}" --title "OK" --msgbox "\${MS_UNINSTALL_SUCCESS}" 10 54
+        exit 0
     fi
-    
-    if "\${WHIPTAIL}" --title "\${MS_UNINSTALL_TITLE}" --yesno "\${MS_UNINSTALL_WARN}" 12 70; then
-        
-        (
-            echo "10"; echo "\${MS_UNINSTALL_STEP1}"
-            sleep 1
-            echo "40"; echo "\${MS_UNINSTALL_STEP2}"
-            sleep 1
-            echo "70"; echo "\${MS_UNINSTALL_STEP3}"
-            sleep 1
-            echo "90"; echo "\${MS_UNINSTALL_STEP4}"
-            sleep 1
-            echo "100"; echo "\${MS_UNINSTALL_STEP5}"
-            sleep 1
-        ) | "\${WHIPTAIL}" --title "\${MS_UNINSTALL_TITLE_GAUGE}" --gauge "\${MS_UNINSTALL_GAUGE}" 8 60 0
-        
-        if uninstall_custom_motd >/dev/null 2>&1; then
-            "\${WHIPTAIL}" --title "OK" --msgbox "\${MS_UNINSTALL_SUCCESS}" 10 50
-            exit 0
-        else
-            "\${WHIPTAIL}" --title "Error" --msgbox "\${MS_UNINSTALL_ERROR}" 8 50
-        fi
-    fi
+    "\${WHIPTAIL}" --title "Error" --msgbox "\${MS_UNINSTALL_ERROR}" 10 54
 }
 
 show_installation_status() {
     local status_info=""
     
-    if check_backup_exists; then
+    if [[ -f "\${INSTALL_MARKER}" ]]; then
         status_info+="✓ \${MS_STATUS_INSTALLED}\n"
-        status_info+="✓ \${MS_STATUS_BACKUPS}: \${BACKUP_ROOT}\n"
         
         if [[ -f "\${CONFIG}" ]]; then
             status_info+="✓ \${MS_STATUS_CONFIG}: \${CONFIG}\n"
@@ -1757,7 +1352,6 @@ show_installation_status() {
         
     else
         status_info+="✗ \${MS_STATUS_NOT_INSTALLED}\n"
-        status_info+="✗ \${MS_STATUS_NO_BACKUPS}\n"
     fi
     
     "\${WHIPTAIL}" --title "\${MS_STATUS_TITLE}" --msgbox "\${status_info}" 15 70
@@ -1776,9 +1370,9 @@ fi
 show_main_menu
 SETTINGS_EOF
 
-    "${CHMOD}" 755 "${CMD_SETTINGS}"
+    "${CHMOD}" 755 "$build_dir/motd-set"
     
-    if [[ ! -x "${CMD_SETTINGS}" ]]; then
+    if [[ ! -x "$build_dir/motd-set" ]]; then
         log_error "${L_SETTINGS_CMD_FAIL}"
         exit 1
     fi
@@ -1787,7 +1381,7 @@ SETTINGS_EOF
 create_motd_command() {
     log_info "${L_MOTD_CMD_START}"
     
-    cat > "${CMD_MOTD}" << 'CMD_EOF'
+    cat > "$build_dir/motd" << 'CMD_EOF'
 #!/bin/bash
 
 readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
@@ -1800,120 +1394,53 @@ else
 fi
 CMD_EOF
 
-    "${CHMOD}" 755 "${CMD_MOTD}"
+    "${CHMOD}" 755 "$build_dir/motd"
     
-    if [[ ! -x "${CMD_MOTD}" ]]; then
+    if [[ ! -x "$build_dir/motd" ]]; then
         log_error "${L_MOTD_CMD_FAIL}"
         exit 1
     fi
 }
 
-configure_pam_ssh() {
-    log_info "${L_PAM_START}"
-    
-    local pam_files=("/etc/pam.d/sshd" "/etc/pam.d/login")
-    for pam_file in "${pam_files[@]}"; do
-        if [[ -f "${pam_file}" ]]; then
-            if ! "${GREP}" -q "session optional pam_motd.so noupdate" "${pam_file}"; then
-                echo "session optional pam_motd.so noupdate" >> "${pam_file}"
-            fi
-        fi
-    done
-    
-    local sshd_config="/etc/ssh/sshd_config"
-    if [[ -f "${sshd_config}" ]]; then
-        if "${GREP}" -q "^PrintMotd" "${sshd_config}"; then
-            "${SED}" -i 's/^PrintMotd.*/PrintMotd no/' "${sshd_config}"
-        else
-            echo "PrintMotd no" >> "${sshd_config}"
-        fi
-        
-        if "${GREP}" -q "^PrintLastLog" "${sshd_config}"; then
-            "${SED}" -i 's/^PrintLastLog.*/PrintLastLog no/' "${sshd_config}"
-        else
-            echo "PrintLastLog no" >> "${sshd_config}"
-        fi
-    fi
-    
-    for pam_file in "${pam_files[@]}"; do
-        if [[ -f "${pam_file}" ]]; then
-            "${SED}" -i 's/^\(session.*pam_lastlog.so.*\)/#\1/' "${pam_file}"
-        fi
-    done
-}
-
-restart_ssh_service() {
-    local ssh_restarted=false
-    
-    if "${SYSTEMCTL}" is-active ssh >/dev/null 2>&1; then
-        if "${SYSTEMCTL}" reload ssh; then
-            ssh_restarted=true
-        fi
-    elif "${SYSTEMCTL}" is-active sshd >/dev/null 2>&1; then
-        if "${SYSTEMCTL}" reload sshd; then
-            ssh_restarted=true
-        fi
-    fi
-    
-    if [[ "${ssh_restarted}" = false ]]; then
-        log_warn "${L_SSH_RESTART_FAIL}"
-    fi
-}
-
-finalize_setup() {
-    log_info "${L_FINALIZE_START}"
-    
-    "${SED}" -i 's|^#\s*\(session\s\+optional\s\+pam_motd\.so\s\+motd=/run/motd\.dynamic\)|\1|' /etc/pam.d/sshd 2>/dev/null || true
-    "${SED}" -i 's|^#\s*\(session\s\+optional\s\+pam_motd\.so\s\+noupdate\)|\1|' /etc/pam.d/sshd 2>/dev/null || true
-    
-    "${CHMOD}" -x /etc/update-motd.d/* 2>/dev/null || true
-    "${CHMOD}" +x "${MOTD_SCRIPT}"
-    
-    "${RM}" -f /etc/motd 2>/dev/null || true
-    "${LN}" -sf /var/run/motd /etc/motd 2>/dev/null || true
-}
-
 main() {
-    log_info "${L_INSTALL_START}"
-    
     check_root
-    check_existing_installation
     validate_system
-    
-    create_complete_directory_backup
-    
+    select_language
+    load_language_strings
+    # Keep the original language/theme/confirmation prompts so scripted input
+    # and interactive upgrades have the same ordering as before.
+    select_theme
+    check_existing_installation
+
     install_dependencies
-    create_config
+    build_dir=$(mktemp -d)
+    if [[ ! -f "$CONFIG_FILE" ]]; then create_config; fi
     create_motd_script
     create_settings_command
     create_motd_command
-    configure_pam_ssh
-    restart_ssh_service
-    finalize_setup
-    if [[ -r /dev/tty ]]; then
-        if whiptail --title "MIDAS MOTD" --yesno             "Настроить имя сервера и название хостера сейчас? / Configure hostname and hosting now?" 10 70 </dev/tty; then
-            /usr/local/bin/motd-set </dev/tty || true
-        fi
+
+    bash -n "$build_dir/hook"
+    bash -n "$build_dir/motd-set"
+    bash -n "$build_dir/motd"
+    if [[ -f "$build_dir/config" ]]; then bash -n "$build_dir/config"; fi
+
+    "${MKDIR}" -p -- /etc/update-motd.d /usr/local/bin "$STATE_DIR"
+    # Record ownership before publishing, so a partially interrupted first
+    # installation can be retried without treating its files as unmanaged.
+    if [[ ! -f "$INSTALL_MARKER" ]]; then
+        date > "$build_dir/marker"
+        publish_file "$build_dir/marker" "$INSTALL_MARKER" 0644
     fi
+    if [[ -f "$build_dir/config" ]]; then
+        publish_file "$build_dir/config" "$CONFIG_FILE" 0644
+    fi
+    # Replace the legacy menu before either of the executables it manages.
+    publish_file "$build_dir/motd-set" "$CMD_SETTINGS" 0755
+    publish_file "$build_dir/hook" "$MOTD_SCRIPT" 0755
+    publish_file "$build_dir/motd" "$CMD_MOTD" 0755
 
     log_info "${L_INSTALL_DONE}"
-    echo ""
-    echo "========================================================="
-    echo "             🎉 ${L_BANNER_TITLE}"
-    echo "========================================================="
-    echo ""
-    echo "📋 ${L_BANNER_COMMANDS}"
-    echo "${L_BANNER_MOTD}"
-    echo "${L_BANNER_SET}"
-    echo ""
-    echo "💾 ${L_BANNER_BACKUPS}: ${BACKUP_ROOT}"
-    echo "🔄 ${L_BANNER_REMOVE}"
-    echo ""
-    echo "🕑 ${L_BANNER_TZ}"
-    echo "  ${L_BANNER_TZ_CMD} $(tput bold)$(tput setaf 2)timedatectl set-timezone Europe/Moscow$(tput sgr0)"
-    echo "  ${L_BANNER_TZ_NOTE}"
-    echo ""
+    printf '%s\n' "${L_BANNER_MOTD}" "${L_BANNER_SET}" "${L_BANNER_REMOVE}"
 }
 
 main "$@"
-
