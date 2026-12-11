@@ -531,6 +531,8 @@ show_system_info() {
     local family address count label
     for family in 4 6; do
         count=0
+        label="IPv${family}:"
+        printf "${COLOR_LABEL}%-22s${RESET}" "$label"
         if command -v ip >/dev/null 2>&1; then
             while IFS= read -r address; do
                 [[ -n "$address" ]] || continue
@@ -541,15 +543,15 @@ show_system_info() {
                         100.*) if [[ "$address" =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\. ]]; then continue; fi ;;
                     esac
                 fi
+                if (( count > 0 )); then printf "${COLOR_VALUE} | ${RESET}"; fi
+                printf "${COLOR_YELLOW}%s${RESET}" "$address"
                 count=$((count + 1))
-                label="External IP (v${family}):"
-                if (( count > 1 )); then label="External IP (v${family}) #${count}:"; fi
-                printf "${COLOR_LABEL}%-22s${COLOR_YELLOW}%s${RESET}\n" "$label" "$address"
             done < <(ip -o -"$family" addr show scope global 2>/dev/null | awk '{split($4,a,"/"); print a[1]}' | awk '!seen[$0]++')
         fi
         if (( count == 0 )); then
-            printf "${COLOR_LABEL}%-22s${COLOR_YELLOW}%s${RESET}\n" "External IP (v${family}):" "N/A"
+            printf "${COLOR_YELLOW}%s${RESET}" "N/A"
         fi
+        printf '\n'
     done
     
 }
