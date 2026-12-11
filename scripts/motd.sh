@@ -229,17 +229,17 @@ MOTDSET_LANG=${INSTALLER_LANG}
 COLOR_THEME=${THEME_CHOICE}
 SHOW_LOGO=true
 SHOW_HOSTING=true
-SHOW_STORAGE_MODEL=false
+SHOW_STORAGE_MODEL=true
 SERVER_LABEL=""
 HOSTING_NAME=""
 SHOW_CPU=true
 SHOW_MEM=true
-SHOW_NET=false
+SHOW_NET=true
 SHOW_DOCKER=true
 SHOW_DOCKER_STATUS=true
-SHOW_DOCKER_RUNNING_LIST=false
+SHOW_DOCKER_RUNNING_LIST=true
 SHOW_FIREWALL=true
-SHOW_FIREWALL_RULES=false
+SHOW_FIREWALL_RULES=true
 SHOW_KERNEL_UPDATES=true
 SHOW_UPDATES=true
 SHOW_SECURITY=false
@@ -270,17 +270,17 @@ if [[ -f "/etc/dist-motd.conf" ]]; then
 else
     SHOW_LOGO=true
     SHOW_HOSTING=true
-    SHOW_STORAGE_MODEL=false
+    SHOW_STORAGE_MODEL=true
     SERVER_LABEL=""
     HOSTING_NAME=""
     SHOW_CPU=true
     SHOW_MEM=true
-    SHOW_NET=false
+    SHOW_NET=true
     SHOW_DOCKER=true
     SHOW_DOCKER_STATUS=true
-    SHOW_DOCKER_RUNNING_LIST=false
+    SHOW_DOCKER_RUNNING_LIST=true
     SHOW_FIREWALL=true
-    SHOW_FIREWALL_RULES=false
+    SHOW_FIREWALL_RULES=true
     SHOW_UPDATES=true
     SHOW_SECURITY=false
     SERVICES_STATUS_ENABLED=false
@@ -941,6 +941,7 @@ main() {
     show_logo
     show_session_info
     show_system_info
+    midas_storage_model
     show_cpu_info
     show_memory_info
     show_network_info
@@ -1353,7 +1354,7 @@ configure_motd_display() {
             if ! grep -q "^\${var}=" "\${CONFIG}"; then
                 printf '%s=false\\n' "\$var" >> "\${CONFIG}"
             fi
-            if echo "\${CHOICES}" | /bin/grep -q "\${var}"; then
+            if printf '%s\\n' "\${CHOICES}" | tr ' ' '\\n' | tr -d '"' | /bin/grep -Fxq "\${var}"; then
                 /bin/sed -i "s/^\${var}=.*/\${var}=true/" "\${CONFIG}"
             else
                 /bin/sed -i "s/^\${var}=.*/\${var}=false/" "\${CONFIG}"
