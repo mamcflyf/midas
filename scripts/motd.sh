@@ -240,6 +240,7 @@ SHOW_DOCKER_STATUS=true
 SHOW_DOCKER_RUNNING_LIST=false
 SHOW_FIREWALL=true
 SHOW_FIREWALL_RULES=false
+SHOW_KERNEL_UPDATES=true
 SHOW_UPDATES=true
 SHOW_SECURITY=false
 SERVICES_STATUS_ENABLED=false
@@ -449,6 +450,55 @@ show_session_info() {
     printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Uptime:" "${uptime_fmt}"
 }
 
+# Compare concrete kernel packages in the same XanMod ABI/branch.
+# Only local APT metadata is used; no network requests on login.
+show_kernel_version() {
+    local running="$1" suffix package release candidate installed latest_inst latest_available
+    printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}" "Kernel:" "${running:-Unknown}"
+    if [[ "${SHOW_KERNEL_UPDATES:-true}" != true || ! "$running" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?-(.*xanmod[0-9]+.*)$ ]]; then
+        printf '\n'; return
+    fi
+    suffix="${BASH_REMATCH[2]}"
+    latest_inst="$running"
+    latest_available="$running"
+    if ! command -v apt-cache >/dev/null || ! command -v dpkg-query >/dev/null; then
+        printf '\n'; return
+    fi
+    local packages meta tracked="" meta_installed=false
+    while IFS= read -r meta; do
+        [[ "$meta" == linux-xanmod* ]] || continue
+        [[ $(dpkg-query -W -f='${db:Status-Status}' "$meta" 2>/dev/null) == installed ]] || continue
+        # Match the architecture flavor, including LTS/edge if present.
+        if [[ "$meta" == *"${suffix%%-xanmod*}"* ]]; then
+            tracked+="$(LC_ALL=C apt-cache depends "$meta" 2>/dev/null | awk '/Depends: linux-image-[0-9]/ {print $2}')"$'\n'
+            meta_installed=true
+        fi
+    done < <(dpkg-query -W -f='${Package}\n' 'linux-xanmod*' 2>/dev/null)
+    packages=$(dpkg-query -W -f='${Package}\n' 'linux-image-*' 2>/dev/null || true)
+    packages+=$'\n'"$tracked"
+    while IFS= read -r package; do
+        release=${package#linux-image-}
+        [[ "$release" == *"-${suffix%%-xanmod*}-xanmod"* && "$release" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || continue
+        installed=$(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null || true)
+        if [[ "$installed" == installed ]] && dpkg --compare-versions "$release" gt "$latest_inst"; then
+            latest_inst="$release"
+        fi
+        [[ "$tracked" == *"$package"$'\n'* ]] || continue
+        candidate=$(LC_ALL=C apt-cache policy "$package" 2>/dev/null | awk '/Candidate:/ {print $2; exit}')
+        if [[ -n "$candidate" && "$candidate" != '(none)' ]] && dpkg --compare-versions "$release" gt "$latest_available"; then
+            latest_available="$release"
+        fi
+    done <<< "$packages"
+    if dpkg --compare-versions "$latest_inst" gt "$running"; then
+        printf " ${COLOR_RED}(Reboot required: %s)${RESET}" "$latest_inst"
+    elif dpkg --compare-versions "$latest_available" gt "$running"; then
+        printf " ${COLOR_YELLOW}→ %s${RESET}" "$latest_available"
+    elif [[ "$meta_installed" == true && -n "${tracked//$'\n'/}" ]]; then
+        printf " ${COLOR_GREEN}(Up to date)${RESET}"
+    fi
+    printf '\n'
+}
+
 show_system_info() {
     echo -e "\n${COLOR_TITLE}• System Details${RESET}"
     
@@ -474,7 +524,7 @@ show_system_info() {
     
     local kernel_version
     kernel_version=$(safe_cmd "${UNAME}" -r)
-    printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Kernel:" "${kernel_version:-Unknown}"
+    show_kernel_version "$kernel_version"
 
     # Show each distinct global address, including secondary addresses.
     # Never display loopback, link-local or private IPv4 as external.
@@ -950,6 +1000,7 @@ load_motdset_lang() {
         MS_DISPLAY_DOCKER_STATUS="Running containers count"
         MS_DISPLAY_DOCKER_LIST="Running containers list"
         MS_DISPLAY_SECURITY="Security (failed logins, SSH keys)"
+        MS_DISPLAY_KERNEL="Kernel update notifications"
         MS_DISPLAY_UPDATES="Available package updates"
         MS_SAVED="Settings updated!\n\nCheck result with command: motd"
         MS_SERVICES_TITLE="Services Status Settings"
@@ -1012,6 +1063,7 @@ load_motdset_lang() {
         MS_DISPLAY_DOCKER_STATUS="Количество запущенных контейнеров"
         MS_DISPLAY_DOCKER_LIST="Список запущенных контейнеров"
         MS_DISPLAY_SECURITY="Безопасность (неудачные логины, SSH ключи)"
+        MS_DISPLAY_KERNEL="Уведомления об обновлении ядра"
         MS_DISPLAY_UPDATES="Доступные обновления пакетов"
         MS_SAVED="Настройки обновлены!\n\nПроверьте результат командой: motd"
         MS_SERVICES_TITLE="Настройка Services Status"
@@ -1104,6 +1156,9 @@ uninstall_custom_motd() {
 
 check_setting() {
     local setting="\$1"
+    if [[ "\$setting" == SHOW_KERNEL_UPDATES ]] && ! grep -q '^SHOW_KERNEL_UPDATES=' "\$CONFIG"; then
+        echo ON; return
+    fi
     if /bin/grep -q "\${setting}=true" "\${CONFIG}" 2>/dev/null; then
         echo "ON"
     else
@@ -1269,7 +1324,7 @@ configure_motd_display() {
     fi
     
     CHOICES=\$("\${WHIPTAIL}" --title "\${MS_DISPLAY_TITLE}" --checklist \
-    "\${MS_DISPLAY_PROMPT}" 24 80 13 \
+    "\${MS_DISPLAY_PROMPT}" 25 80 14 \
     "SHOW_LOGO"               "\${MS_DISPLAY_LOGO}"          "\$(check_setting 'SHOW_LOGO')" \
     "SHOW_HOSTING"            "Хостер / Hosting"           "\$(check_setting 'SHOW_HOSTING')" \
     "SHOW_STORAGE_MODEL"      "SSD / Disk model"           "\$(check_setting 'SHOW_STORAGE_MODEL')" \
@@ -1282,6 +1337,7 @@ configure_motd_display() {
     "SHOW_DOCKER_STATUS"      "\${MS_DISPLAY_DOCKER_STATUS}" "\$(check_setting 'SHOW_DOCKER_STATUS')" \
     "SHOW_DOCKER_RUNNING_LIST" "\${MS_DISPLAY_DOCKER_LIST}"  "\$(check_setting 'SHOW_DOCKER_RUNNING_LIST')" \
     "SHOW_SECURITY"           "\${MS_DISPLAY_SECURITY}"      "\$(check_setting 'SHOW_SECURITY')" \
+    "SHOW_KERNEL_UPDATES"     "\${MS_DISPLAY_KERNEL}"        "\$(check_setting 'SHOW_KERNEL_UPDATES')" \
     "SHOW_UPDATES"            "\${MS_DISPLAY_UPDATES}"       "\$(check_setting 'SHOW_UPDATES')" \
     3>&1 1>&2 2>&3)
     
@@ -1290,10 +1346,13 @@ configure_motd_display() {
             "SHOW_LOGO" "SHOW_HOSTING" "SHOW_STORAGE_MODEL" "SHOW_CPU" "SHOW_MEM" "SHOW_NET"
             "SHOW_FIREWALL" "SHOW_FIREWALL_RULES"
             "SHOW_DOCKER" "SHOW_DOCKER_STATUS" "SHOW_DOCKER_RUNNING_LIST"
-            "SHOW_SECURITY" "SHOW_UPDATES"
+            "SHOW_SECURITY" "SHOW_UPDATES" "SHOW_KERNEL_UPDATES"
         )
         
         for var in "\${VARIABLES[@]}"; do
+            if ! grep -q "^\${var}=" "\${CONFIG}"; then
+                printf '%s=false\\n' "\$var" >> "\${CONFIG}"
+            fi
             if echo "\${CHOICES}" | /bin/grep -q "\${var}"; then
                 /bin/sed -i "s/^\${var}=.*/\${var}=true/" "\${CONFIG}"
             else
