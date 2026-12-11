@@ -229,7 +229,7 @@ MOTDSET_LANG=${INSTALLER_LANG}
 COLOR_THEME=${THEME_CHOICE}
 SHOW_LOGO=true
 SHOW_HOSTING=true
-SHOW_STORAGE_MODEL=true
+
 SERVER_LABEL=""
 HOSTING_NAME=""
 SHOW_CPU=true
@@ -270,7 +270,7 @@ if [[ -f "/etc/dist-motd.conf" ]]; then
 else
     SHOW_LOGO=true
     SHOW_HOSTING=true
-    SHOW_STORAGE_MODEL=true
+
     SERVER_LABEL=""
     HOSTING_NAME=""
     SHOW_CPU=true
@@ -509,9 +509,6 @@ show_system_info() {
     hostname_value=$(safe_cmd "${HOSTNAME}")
     printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Hostname:" "${hostname_value:-Unknown}"
     
-    if [[ "${SHOW_HOSTING:-true}" == "true" ]]; then
-        printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Hosting:" "$(midas_provider)"
-    fi
     local os_info
     if [[ -x "${LSB_RELEASE}" ]]; then
         os_info=$(safe_cmd "${LSB_RELEASE}" -ds)
@@ -525,6 +522,14 @@ show_system_info() {
     local kernel_version
     kernel_version=$(safe_cmd "${UNAME}" -r)
     show_kernel_version "$kernel_version"
+
+}
+
+show_network_details() {
+    echo -e "\n${COLOR_TITLE}• Network Details${RESET}"
+    if [[ "${SHOW_HOSTING:-true}" == "true" ]]; then
+        show_hosting_info
+    fi
 
     # Show each distinct global address, including secondary addresses.
     # Never display loopback, link-local or private IPv4 as external.
@@ -553,7 +558,7 @@ show_system_info() {
         fi
         printf '\n'
     done
-    
+    show_network_info
 }
 
 midas_label() {
@@ -561,49 +566,28 @@ midas_label() {
     if [[ "${MOTDSET_LANG:-ru}" == "ru" ]]; then printf '%s' "$ru"; else printf '%s' "$en"; fi
 }
 
-midas_provider() {
-    if [[ -n "${HOSTING_NAME:-}" ]]; then
-        printf '%s' "$HOSTING_NAME"
-        return
-    fi
+show_hosting_info() {
     local cache="/var/cache/midas-motd-provider"
-    local provider
+    local provider="" asn="" name="Unknown"
     if [[ -s "$cache" ]]; then
         provider=$(cat "$cache")
         if [[ "$provider" =~ ^(AS[0-9]+)[[:space:]]+(.+)$ ]]; then
-            printf '%s | %s' "${BASH_REMATCH[2]}" "${BASH_REMATCH[1]}"
-        else
-            printf '%s' "$provider"
+            asn="${BASH_REMATCH[1]}"
+            name="${BASH_REMATCH[2]}"
+        elif [[ "$provider" =~ ^(.+)[[:space:]]\|[[:space:]](AS[0-9]+)$ ]]; then
+            name="${BASH_REMATCH[1]}"
+            asn="${BASH_REMATCH[2]}"
+        elif [[ "$provider" =~ ^AS[0-9]+$ ]]; then
+            asn="$provider"
+        elif [[ -n "$provider" ]]; then
+            name="$provider"
         fi
-    else
-        printf '%s' "Unknown"
     fi
-}
-midas_extra_system() {
-    if [[ -n "${SERVER_LABEL:-}" ]]; then
-        printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" \
-            "Server name:" "$SERVER_LABEL"
+    name="${HOSTING_NAME:-$name}"
+    printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Hosting:" "$name"
+    if [[ -n "$asn" ]]; then
+        printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "ASN:" "$asn"
     fi
-    if [[ "${SHOW_HOSTING:-true}" == "true" ]]; then
-        printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" \
-            "Hosting:" "$(midas_provider)"
-    fi
-}
-
-midas_storage_model() {
-    [[ "${SHOW_STORAGE_MODEL:-true}" == "true" ]] || return 0
-    local source_disk parent model transport
-    source_disk=$(findmnt -n -o SOURCE / 2>/dev/null || true)
-    parent=$(lsblk -no PKNAME "$source_disk" 2>/dev/null | head -n1 || true)
-    [[ -n "$parent" ]] || parent=$(lsblk -no NAME "$source_disk" 2>/dev/null | head -n1 || true)
-    model=""
-    transport=""
-    if [[ -n "$parent" && -b "/dev/$parent" ]]; then
-        model=$(lsblk -dn -o MODEL "/dev/$parent" 2>/dev/null | xargs || true)
-        transport=$(lsblk -dn -o TRAN "/dev/$parent" 2>/dev/null | xargs || true)
-    fi
-    printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" \
-        "$(midas_label 'Накопитель:' 'Storage:')" "${model:-Virtual / Unknown}${transport:+ ($transport)}"
 }
 
 show_cpu_info() {
@@ -688,7 +672,6 @@ show_memory_info() {
 
 show_network_info() {
     if [[ "${SHOW_NET}" = "true" ]] && [[ -x "${IP}" ]]; then
-        echo -e "\n${COLOR_TITLE}• Network${RESET}"
         
         local net_iface
         net_iface=$(safe_cmd "${IP}" route get 8.8.8.8 2>/dev/null | "${AWK}" '{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')
@@ -943,10 +926,9 @@ main() {
     show_logo
     show_session_info
     show_system_info
-    midas_storage_model
+    show_network_details
     show_cpu_info
     show_memory_info
-    show_network_info
     show_firewall_info
     show_docker_info
     show_security_info
@@ -1327,10 +1309,9 @@ configure_motd_display() {
     fi
     
     CHOICES=\$("\${WHIPTAIL}" --title "\${MS_DISPLAY_TITLE}" --checklist \
-    "\${MS_DISPLAY_PROMPT}" 25 80 14 \
+    "\${MS_DISPLAY_PROMPT}" 24 80 13 \
     "SHOW_LOGO"               "\${MS_DISPLAY_LOGO}"          "\$(check_setting 'SHOW_LOGO')" \
     "SHOW_HOSTING"            "Хостер / Hosting"           "\$(check_setting 'SHOW_HOSTING')" \
-    "SHOW_STORAGE_MODEL"      "SSD / Disk model"           "\$(check_setting 'SHOW_STORAGE_MODEL')" \
     "SHOW_CPU"                "\${MS_DISPLAY_CPU}"           "\$(check_setting 'SHOW_CPU')" \
     "SHOW_MEM"                "\${MS_DISPLAY_MEM}"           "\$(check_setting 'SHOW_MEM')" \
     "SHOW_NET"                "\${MS_DISPLAY_NET}"           "\$(check_setting 'SHOW_NET')" \
@@ -1346,7 +1327,7 @@ configure_motd_display() {
     
     if [[ \$? -eq 0 ]]; then
         local VARIABLES=(
-            "SHOW_LOGO" "SHOW_HOSTING" "SHOW_STORAGE_MODEL" "SHOW_CPU" "SHOW_MEM" "SHOW_NET"
+            "SHOW_LOGO" "SHOW_HOSTING" "SHOW_CPU" "SHOW_MEM" "SHOW_NET"
             "SHOW_FIREWALL" "SHOW_FIREWALL_RULES"
             "SHOW_DOCKER" "SHOW_DOCKER_STATUS" "SHOW_DOCKER_RUNNING_LIST"
             "SHOW_SECURITY" "SHOW_UPDATES" "SHOW_KERNEL_UPDATES"
