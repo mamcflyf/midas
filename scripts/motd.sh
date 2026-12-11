@@ -94,3 +94,1433 @@ load_language_strings() {
         L_MOTD_CMD_START="Создание команды запуска MOTD..."
         L_MOTD_CMD_FAIL="Не удалось создать команду запуска MOTD"
         L_INSTALL_DONE="Файлы MIDAS MOTD установлены."
+        L_BANNER_TITLE="Кастомный MOTD установлен!"
+        L_BANNER_COMMANDS="Доступные команды:"
+        L_BANNER_MOTD="  motd         - Показать MOTD"
+        L_BANNER_SET="  motd-set     - Настройки и управление"
+        L_BANNER_REMOVE="Для удаления: motd-set -> Удалить"
+    fi
+}
+
+select_theme() {
+    echo ""
+    if [[ "${INSTALLER_LANG}" == "en" ]]; then
+        echo "Select color theme / Выберите цветовую тему:"
+        echo "  1) Dark  (for dark terminal backgrounds)"
+        echo "  2) Light (for light terminal backgrounds)"
+        echo "  3) Auto  (may not work on some terminals)"
+        echo ""
+        echo "  Tip: you can change this later in motd-set -> Color Theme"
+        echo ""
+        local choice
+        if [[ -t 0 ]]; then
+            read -r -p "Choice [1-3, default 1]: " choice
+        else
+            read -r -p "Choice [1-3, default 1]: " choice < /dev/tty
+        fi
+    else
+        echo "Выберите цветовую тему / Select color theme:"
+        echo "  1) Тёмная  (для тёмного фона терминала)"
+        echo "  2) Светлая (для светлого фона терминала)"
+        echo "  3) Авто    (автоопределение может не работать в вашем терминале)"
+        echo ""
+        echo "  Совет: тему можно сменить в motd-set -> Цветовая тема"
+        echo ""
+        local choice
+        if [[ -t 0 ]]; then
+            read -r -p "Выбор [1-3, по умолчанию 1]: " choice
+        else
+            read -r -p "Выбор [1-3, по умолчанию 1]: " choice < /dev/tty
+        fi
+    fi
+    case "${choice}" in
+        2) THEME_CHOICE="light" ;;
+        3) THEME_CHOICE="auto"  ;;
+        *) THEME_CHOICE="dark"  ;;
+    esac
+}
+
+log_info() {
+    echo "[+] $*" >&2
+}
+
+log_warn() {
+    echo "[!] Warning: $*" >&2
+}
+
+log_error() {
+    echo "[!] Error: $*" >&2
+}
+
+check_root() {
+    if [[ "${EUID}" -ne 0 ]]; then
+        log_error "${L_ROOT_REQUIRED}"
+        exit 1
+    fi
+}
+
+check_existing_installation() {
+    local file response existing=false managed=false
+    if [[ -f "$INSTALL_MARKER" ]] || [[ -f "$LEGACY_MARKER" && -d "$LEGACY_BACKUP" ]]; then
+        managed=true
+    fi
+    for file in "$MOTD_SCRIPT" "$CMD_MOTD" "$CMD_SETTINGS" "$CONFIG_FILE" "$INSTALL_MARKER"; do
+        if [[ -L "$file" || ( -e "$file" && ! -f "$file" ) ]]; then
+            log_error "Refusing to overwrite an unexpected file: $file"
+            exit 1
+        fi
+    done
+    for file in "$MOTD_SCRIPT" "$CMD_MOTD" "$CMD_SETTINGS"; do
+        if [[ -f "$file" ]]; then
+            if ! "$managed"; then
+                log_error "File exists without a MIDAS MOTD marker: $file"
+                exit 1
+            fi
+            existing=true
+        fi
+    done
+    if "$existing"; then
+        log_warn "Existing MIDAS MOTD installation"
+        if [[ -t 0 ]]; then
+            read -r -p "Обновить файлы MIDAS MOTD, сохранив настройки? / Update MIDAS MOTD and keep settings? [y/N]: " response
+        else
+            read -r -p "Update MIDAS MOTD and keep settings? [y/N]: " response </dev/tty
+        fi
+        case "${response,,}" in
+            y|yes|да|д) ;;
+            *) log_info "Cancelled"; exit 0 ;;
+        esac
+    fi
+}
+
+validate_system() {
+    if [[ ! -f "/etc/debian_version" ]]; then
+        log_error "${L_DEBIAN_ONLY}"
+        exit 1
+    fi
+    
+    local required_commands=("${APT_GET}" "${CHMOD}")
+    for cmd in "${required_commands[@]}"; do
+        if [[ ! -x "${cmd}" ]]; then
+            log_error "${L_CMD_NOT_FOUND}: ${cmd}"
+            exit 1
+        fi
+    done
+}
+
+install_dependencies() {
+    local -a packages=()
+    command -v uptime >/dev/null 2>&1 || packages+=(procps)
+    command -v lsb_release >/dev/null 2>&1 || packages+=(lsb-release)
+    [[ -x /usr/bin/whiptail ]] || packages+=(whiptail)
+    command -v curl >/dev/null 2>&1 || packages+=(curl)
+    command -v lsblk >/dev/null 2>&1 || packages+=(util-linux)
+    (( ${#packages[@]} )) || return 0
+    log_info "${L_DEPS_START}"
+    "${APT_GET}" update -qq || log_warn "${L_DEPS_UPDATE_FAIL}"
+    "${APT_GET}" install -y "${packages[@]}" >/dev/null
+}
+
+create_config() {
+    log_info "${L_CONFIG_START}"
+    
+    cat > "$build_dir/config" << EOF
+MOTDSET_LANG=${INSTALLER_LANG}
+COLOR_THEME=${THEME_CHOICE}
+SHOW_LOGO=true
+SHOW_HOSTING=true
+SHOW_STORAGE_MODEL=false
+SERVER_LABEL=""
+HOSTING_NAME=""
+SHOW_CPU=true
+SHOW_MEM=true
+SHOW_NET=false
+SHOW_DOCKER=true
+SHOW_DOCKER_STATUS=true
+SHOW_DOCKER_RUNNING_LIST=false
+SHOW_FIREWALL=true
+SHOW_FIREWALL_RULES=false
+SHOW_UPDATES=true
+SHOW_SECURITY=false
+SERVICES_STATUS_ENABLED=false
+
+# Add the required services here to display the status, for example SERVICES=(crowdsec ufw netbird)
+SERVICES=()
+
+EOF
+    
+    "${CHMOD}" 644 "$build_dir/config"
+    
+    if [[ ! -f "$build_dir/config" ]]; then
+        log_error "${L_CONFIG_FAIL}"
+        exit 1
+    fi
+}
+
+create_motd_script() {
+    log_info "${L_MOTD_SCRIPT_START}"
+    
+    
+    cat > "$build_dir/hook" << 'MOTD_EOF'
+#!/bin/bash
+
+if [[ -f "/etc/dist-motd.conf" ]]; then
+    source "/etc/dist-motd.conf"
+else
+    SHOW_LOGO=true
+    SHOW_HOSTING=true
+    SHOW_STORAGE_MODEL=false
+    SERVER_LABEL=""
+    HOSTING_NAME=""
+    SHOW_CPU=true
+    SHOW_MEM=true
+    SHOW_NET=false
+    SHOW_DOCKER=true
+    SHOW_DOCKER_STATUS=true
+    SHOW_DOCKER_RUNNING_LIST=false
+    SHOW_FIREWALL=true
+    SHOW_FIREWALL_RULES=false
+    SHOW_UPDATES=true
+    SHOW_SECURITY=false
+    SERVICES_STATUS_ENABLED=false
+fi
+
+# Detect terminal background and set color theme
+# Override via config: COLOR_THEME=auto|dark|light
+_detect_theme() {
+    local theme="${COLOR_THEME:-auto}"
+    if [[ "${theme}" == "auto" ]]; then
+        # Try COLORFGBG: "fg;bg" — bg < 8 means dark
+        if [[ -n "${COLORFGBG:-}" ]]; then
+            local bg="${COLORFGBG##*;}"
+            if [[ "${bg}" =~ ^[0-9]+$ ]] && [[ "${bg}" -gt 8 ]]; then
+                theme="light"
+            else
+                theme="dark"
+            fi
+        else
+            theme="dark"
+        fi
+    fi
+    echo "${theme}"
+}
+
+_THEME=$(_detect_theme)
+
+if [[ "${_THEME}" == "light" ]]; then
+    COLOR_TITLE="\e[1;34m"
+    COLOR_LABEL="\e[0;36m"
+    COLOR_VALUE="\e[0;30m"
+    COLOR_GREEN="\e[0;32m"
+    COLOR_RED="\e[0;31m"
+    COLOR_YELLOW="\e[0;33m"
+    BOLD="\e[1m"
+    RESET="\e[0m"
+else
+    COLOR_TITLE="\e[1;37m"
+    COLOR_LABEL="\e[0;36m"
+    COLOR_VALUE="\e[0;37m"
+    COLOR_GREEN="\e[0;32m"
+    COLOR_RED="\e[0;31m"
+    COLOR_YELLOW="\e[0;33m"
+    BOLD="\e[1m"
+    RESET="\e[0m"
+fi
+readonly COLOR_TITLE COLOR_LABEL COLOR_VALUE COLOR_GREEN COLOR_RED COLOR_YELLOW BOLD RESET
+
+readonly TOILET="/usr/bin/toilet"
+readonly LAST="/usr/bin/last"
+readonly LASTLOG="/usr/bin/lastlog"
+readonly WHO="/usr/bin/who"
+readonly UPTIME="/usr/bin/uptime"
+readonly HOSTNAME="/bin/hostname"
+readonly LSB_RELEASE="/usr/bin/lsb-release"
+readonly IP="/sbin/ip"
+readonly UNAME="/bin/uname"
+readonly VMSTAT="/usr/bin/vmstat"
+readonly FREE="/usr/bin/free"
+readonly DF="/bin/df"
+readonly CAT="/bin/cat"
+readonly AWK="/usr/bin/awk"
+readonly CUT="/usr/bin/cut"
+readonly HEAD="/usr/bin/head"
+readonly TAIL="/usr/bin/tail"
+readonly GREP="/bin/grep"
+readonly SED="/bin/sed"
+readonly DOCKER="/usr/bin/docker"
+readonly WC="/usr/bin/wc"
+readonly SYSTEMCTL="/bin/systemctl"
+
+bar() {
+    local used=$1
+    local total=$2
+    local label_extra="${3:-}"
+    local width=30
+    
+    if [[ ! "${used}" =~ ^[0-9]+$ ]] || [[ ! "${total}" =~ ^[0-9]+$ ]] || [[ "${total}" -eq 0 ]]; then
+        printf "[%-${width}s] N/A" ""
+        return
+    fi
+    
+    local percent=$((100 * used / total))
+    local filled=$((width * used / total))
+    local empty=$((width - filled))
+    local color
+    
+    if [[ "${percent}" -lt 50 ]]; then 
+        color="${COLOR_GREEN}"
+    elif [[ "${percent}" -lt 80 ]]; then 
+        color="${COLOR_YELLOW}"
+    else 
+        color="${COLOR_RED}"
+    fi
+    
+    printf "["
+    for ((i=0; i<filled; i++)); do printf "${color}━"; done
+    for ((i=0; i<empty; i++)); do printf "${RESET}━"; done
+    printf "${RESET}] %d%%%s" "${percent}" "${label_extra}"
+}
+
+safe_cmd() {
+    local cmd_output
+    if cmd_output=$("$@" 2>/dev/null); then
+        printf '%s' "${cmd_output}"
+    else
+        printf 'N/A'
+    fi
+}
+
+format_uptime() {
+    local seconds
+    seconds=$(cat /proc/uptime 2>/dev/null | awk '{print int($1)}')
+    if [[ -z "${seconds}" ]]; then
+        echo "N/A"
+        return
+    fi
+    local days=$(( seconds / 86400 ))
+    local hours=$(( (seconds % 86400) / 3600 ))
+    local mins=$(( (seconds % 3600) / 60 ))
+    if [[ ${days} -gt 0 ]]; then
+        echo "${days} days ${hours}h ${mins}m"
+    elif [[ ${hours} -gt 0 ]]; then
+        echo "${hours}h ${mins}m"
+    else
+        echo "${mins}m"
+    fi
+}
+
+show_logo() {
+    if [[ "${SHOW_LOGO}" = "true" ]]; then
+        echo -e "${COLOR_TITLE}Message Of The Day by MIDAS MOTD (v1.0)${RESET}"
+        echo -e "${COLOR_TITLE}-----------------------------------------${RESET}"
+    fi
+}
+
+show_session_info() {
+    echo -e "${COLOR_TITLE}• Session Details${RESET}"
+
+    local real_user
+    real_user=$(safe_cmd /usr/bin/logname)
+    if [[ "${real_user}" = "N/A" || -z "${real_user}" ]]; then
+        real_user=$(safe_cmd "${WHO}" | "${AWK}" 'NR==1{print $1}')
+    fi
+    printf "${COLOR_LABEL}%-22s${COLOR_YELLOW}%s${RESET}\n" "User:" "${real_user:-Unknown}"
+
+    local last_login
+    last_login=$(journalctl -u ssh.service -u sshd.service -o short-iso -n 30 \
+        | grep -E "Accepted (password|publickey|keyboard-interactive)" \
+        | grep -w "${real_user}" \
+        | tail -n 2 \
+        | head -n 1 \
+        | sed -n 's/^\([0-9TZ:+-]*\).* from \([0-9.]*\) port.*/\1 \2/p' \
+        | while read dt ip; do
+            date_str=$(date -d "$dt" "+%d %b %H:%M")
+            echo "$date_str from $ip"
+          done)
+
+    if [[ -n "$last_login" ]]; then
+        printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Last login:" "$last_login"
+    else
+        echo -e "${COLOR_LABEL}Last login:${RESET} not available"
+    fi
+
+    local uptime_fmt
+    uptime_fmt=$(format_uptime)
+    printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Uptime:" "${uptime_fmt}"
+}
+
+show_system_info() {
+    echo -e "\n${COLOR_TITLE}• System Details${RESET}"
+    
+    if [[ -n "${SERVER_LABEL:-}" ]]; then
+        printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Server name:" "$SERVER_LABEL"
+    fi
+    local hostname_value
+    hostname_value=$(safe_cmd "${HOSTNAME}")
+    printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Hostname:" "${hostname_value:-Unknown}"
+    
+    if [[ "${SHOW_HOSTING:-true}" == "true" ]]; then
+        printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Hosting:" "$(midas_provider)"
+    fi
+    local os_info
+    if [[ -x "${LSB_RELEASE}" ]]; then
+        os_info=$(safe_cmd "${LSB_RELEASE}" -ds)
+    elif [[ -f "/etc/os-release" ]]; then
+        os_info=$(safe_cmd "${GREP}" PRETTY_NAME /etc/os-release | "${CUT}" -d= -f2 | tr -d '"')
+    else
+        os_info="Unknown"
+    fi
+    printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "OS:" "${os_info}"
+    
+    local kernel_version
+    kernel_version=$(safe_cmd "${UNAME}" -r)
+    printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Kernel:" "${kernel_version:-Unknown}"
+
+    # Show each distinct global address, including secondary addresses.
+    # Never display loopback, link-local or private IPv4 as external.
+    local family address count label
+    for family in 4 6; do
+        count=0
+        if command -v ip >/dev/null 2>&1; then
+            while IFS= read -r address; do
+                [[ -n "$address" ]] || continue
+                if [[ "$family" == 4 ]]; then
+                    case "$address" in
+                        10.*|127.*|192.168.*|169.254.*|0.*) continue ;;
+                        172.*) if [[ "$address" =~ ^172\.(1[6-9]|2[0-9]|3[01])\. ]]; then continue; fi ;;
+                        100.*) if [[ "$address" =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\. ]]; then continue; fi ;;
+                    esac
+                fi
+                count=$((count + 1))
+                label="External IP (v${family}):"
+                if (( count > 1 )); then label="External IP (v${family}) #${count}:"; fi
+                printf "${COLOR_LABEL}%-22s${COLOR_YELLOW}%s${RESET}\n" "$label" "$address"
+            done < <(ip -o -"$family" addr show scope global 2>/dev/null | awk '{split($4,a,"/"); print a[1]}' | awk '!seen[$0]++')
+        fi
+        if (( count == 0 )); then
+            printf "${COLOR_LABEL}%-22s${COLOR_YELLOW}%s${RESET}\n" "External IP (v${family}):" "N/A"
+        fi
+    done
+    
+}
+
+midas_label() {
+    local ru="$1" en="$2"
+    if [[ "${MOTDSET_LANG:-ru}" == "ru" ]]; then printf '%s' "$ru"; else printf '%s' "$en"; fi
+}
+
+midas_provider() {
+    if [[ -n "${HOSTING_NAME:-}" ]]; then printf '%s' "$HOSTING_NAME"; return; fi
+    local cache="/var/cache/midas-motd-provider"
+    if [[ -s "$cache" ]]; then
+        cat "$cache"
+    else
+        printf '%s' "Unknown"
+    fi
+}
+
+midas_extra_system() {
+    if [[ -n "${SERVER_LABEL:-}" ]]; then
+        printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" \
+            "Server name:" "$SERVER_LABEL"
+    fi
+    if [[ "${SHOW_HOSTING:-true}" == "true" ]]; then
+        printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" \
+            "Hosting:" "$(midas_provider)"
+    fi
+}
+
+midas_storage_model() {
+    [[ "${SHOW_STORAGE_MODEL:-true}" == "true" ]] || return 0
+    local source_disk parent model transport
+    source_disk=$(findmnt -n -o SOURCE / 2>/dev/null || true)
+    parent=$(lsblk -no PKNAME "$source_disk" 2>/dev/null | head -n1 || true)
+    [[ -n "$parent" ]] || parent=$(lsblk -no NAME "$source_disk" 2>/dev/null | head -n1 || true)
+    model=""
+    transport=""
+    if [[ -n "$parent" && -b "/dev/$parent" ]]; then
+        model=$(lsblk -dn -o MODEL "/dev/$parent" 2>/dev/null | xargs || true)
+        transport=$(lsblk -dn -o TRAN "/dev/$parent" 2>/dev/null | xargs || true)
+    fi
+    printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" \
+        "$(midas_label 'Накопитель:' 'Storage:')" "${model:-Virtual / Unknown}${transport:+ ($transport)}"
+}
+
+show_cpu_info() {
+    if [[ "${SHOW_CPU}" = "true" ]]; then
+        echo -e "\n${COLOR_TITLE}• CPU${RESET}"
+        
+        local cpu_model
+        if [[ -f "/proc/cpuinfo" ]]; then
+            cpu_model=$(safe_cmd "${GREP}" -m1 "model name" /proc/cpuinfo | "${CUT}" -d ':' -f2 | "${SED}" 's/^ //')
+        fi
+        printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Model:" "${cpu_model:-Unknown}"
+        
+        local cpu_idle cpu_usage
+        if [[ -x "${VMSTAT}" ]]; then
+            cpu_idle=$(safe_cmd "${VMSTAT}" 1 2 | "${TAIL}" -1 | "${AWK}" '{print $15}')
+            if [[ "${cpu_idle}" =~ ^[0-9]+$ ]]; then
+                cpu_usage=$((100 - cpu_idle))
+            else
+                cpu_usage="N/A"
+            fi
+        else
+            cpu_usage="N/A"
+        fi
+        
+        printf "${COLOR_LABEL}%-22s" "Usage:"
+        if [[ "${cpu_usage}" != "N/A" ]]; then
+            bar "${cpu_usage}" 100
+        else
+            printf "N/A"
+        fi
+        echo
+        
+        local load_avg
+        if [[ -f "/proc/loadavg" ]]; then
+            load_avg=$(safe_cmd "${AWK}" '{print $1 " / " $2 " / " $3}' /proc/loadavg)
+        fi
+        printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Load average:" "${load_avg:-Unknown}"
+    fi
+}
+
+show_memory_info() {
+    if [[ "${SHOW_MEM}" = "true" ]]; then
+        echo -e "\n${COLOR_TITLE}• RAM & Disk${RESET}"
+        
+        if [[ -x "${FREE}" ]]; then
+            local mem_total mem_used mem_total_mb mem_used_mb
+            mem_total=$(safe_cmd "${FREE}" -m | "${AWK}" '/Mem:/ {print $2}')
+            mem_used=$(safe_cmd "${FREE}" -m | "${AWK}" '/Mem:/ {print $3}')
+            
+            printf "${COLOR_LABEL}%-22s" "RAM:"
+            if [[ "${mem_total}" =~ ^[0-9]+$ ]] && [[ "${mem_used}" =~ ^[0-9]+$ ]]; then
+                local mem_label
+                if [[ "${mem_total}" -ge 1024 ]]; then
+                    mem_label=$(awk "BEGIN {printf \" (%d MB / %d MB)\", ${mem_used}, ${mem_total}}")
+                else
+                    mem_label=" (${mem_used} MB / ${mem_total} MB)"
+                fi
+                bar "${mem_used}" "${mem_total}" "${mem_label}"
+            else
+                printf "N/A"
+            fi
+            echo
+        fi
+        
+        if [[ -x "${DF}" ]]; then
+            local disk_used disk_total disk_used_gb disk_total_gb
+            disk_used=$(safe_cmd "${DF}" -m / | "${AWK}" 'NR==2{print $3}')
+            disk_total=$(safe_cmd "${DF}" -m / | "${AWK}" 'NR==2{print $2}')
+            
+            printf "${COLOR_LABEL}%-22s" "Disk:"
+            if [[ "${disk_used}" =~ ^[0-9]+$ ]] && [[ "${disk_total}" =~ ^[0-9]+$ ]]; then
+                local disk_label
+                disk_label=$(awk "BEGIN {printf \" (%.1f GB / %.1f GB)\", ${disk_used}/1024, ${disk_total}/1024}")
+                bar "${disk_used}" "${disk_total}" "${disk_label}"
+            else
+                printf "N/A"
+            fi
+            echo
+        fi
+    fi
+}
+
+show_network_info() {
+    if [[ "${SHOW_NET}" = "true" ]] && [[ -x "${IP}" ]]; then
+        echo -e "\n${COLOR_TITLE}• Network${RESET}"
+        
+        local net_iface
+        net_iface=$(safe_cmd "${IP}" route get 8.8.8.8 2>/dev/null | "${AWK}" '{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')
+        
+        if [[ -n "${net_iface}" ]] && [[ -f "/sys/class/net/${net_iface}/statistics/rx_bytes" ]]; then
+            local rx_bytes tx_bytes
+            rx_bytes=$(safe_cmd "${CAT}" "/sys/class/net/${net_iface}/statistics/rx_bytes")
+            tx_bytes=$(safe_cmd "${CAT}" "/sys/class/net/${net_iface}/statistics/tx_bytes")
+            
+            human_readable() {
+                local bytes=$1
+                local units=('B' 'KB' 'MB' 'GB' 'TB') 
+                local unit=0
+                
+                if [[ ! "${bytes}" =~ ^[0-9]+$ ]]; then
+                    echo "N/A"
+                    return
+                fi
+                
+                while (( bytes > 1024 && unit < 4 )); do 
+                    bytes=$((bytes / 1024))
+                    ((unit++))
+                done
+                echo "${bytes} ${units[$unit]}"
+            }
+            
+            local rx_hr tx_hr
+            rx_hr=$(human_readable "${rx_bytes}")
+            tx_hr=$(human_readable "${tx_bytes}")
+            
+            printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Interface:" "${net_iface}"
+            printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Received:" "${rx_hr}"
+            printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Transmitted:" "${tx_hr}"
+        else
+            printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Network:" "Interface not found"
+        fi
+    fi
+}
+
+show_firewall_info() {
+    if [[ "${SHOW_FIREWALL}" = "true" ]]; then
+        echo -e "\n${COLOR_TITLE}• Firewall${RESET}"
+        
+        local ufw_bin="/usr/sbin/ufw"
+        if [[ -x "${ufw_bin}" ]]; then
+            local status
+            status=$(safe_cmd "${ufw_bin}" status | "${HEAD}" -1 | "${AWK}" '{print $2}')
+            
+            if [[ "${status}" = "active" ]]; then
+                printf "${COLOR_LABEL}%-22s${COLOR_GREEN}%s${RESET}\n" "UFW Status:" "${status}"
+                
+                if [[ "${SHOW_FIREWALL_RULES}" = "true" ]]; then
+                    local rules_output
+                    if rules_output=$(safe_cmd "${ufw_bin}" status 2>/dev/null); then
+                        local rules_array
+                        mapfile -t rules_array < <(echo "${rules_output}" | "${AWK}" '/ALLOW/ {
+                            port=$1
+                            from=""
+                            for (i=3; i<=NF; i++) {
+                                if ($i != "ALLOW") from=from $i " "
+                            }
+                            gsub(/[[:space:]]+$/, "", from)
+                            sub(/#.*/, "", from)
+                            gsub(/[[:space:]]+$/, "", from)
+                            
+                            if (port ~ /\(v6\)/) {
+                                sub(/ \(v6\)/, "", port)
+                                if (from == "Anywhere") from = "Anywhere (v6)"
+                            }
+                            
+                            print port "|" from
+                        }')
+                        
+                        if [[ ${#rules_array[@]} -gt 0 ]]; then
+                            declare -A grouped_rules
+                            for rule in "${rules_array[@]}"; do
+                                local port="${rule%%|*}"
+                                local from="${rule##*|}"
+                                grouped_rules["${from}"]+="${port}, "
+                            done
+                            
+                            echo -e "${COLOR_LABEL}Rules:${RESET}"
+                            for from in "${!grouped_rules[@]}"; do
+                                local ports="${grouped_rules[${from}]}"
+                                ports="${ports%, }"
+                                echo -e "  ${COLOR_VALUE}${ports} ALLOW from ${from}${RESET}"
+                            done
+                        else
+                            echo -e "${COLOR_LABEL}Rules:${RESET} None"
+                        fi
+                    fi
+                fi
+            else
+                printf "${COLOR_LABEL}%-22s${COLOR_RED}%s${RESET}\n" "UFW Status:" "${status:-inactive}"
+            fi
+        else
+            printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "UFW:" "not installed"
+        fi
+    fi
+}
+
+show_docker_info() {
+    if [[ "${SHOW_DOCKER}" == "true" ]] && [[ -x "${DOCKER}" ]]; then
+        echo -e "\n${COLOR_TITLE}• Docker${RESET}"
+
+        if [[ "${SHOW_DOCKER_STATUS}" != "true" ]] && [[ "${SHOW_DOCKER_RUNNING_LIST}" != "true" ]]; then
+            printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Docker:" "info disabled by configuration"
+            return
+        fi
+
+        local runningnamesoutput totalnamesoutput
+        runningnamesoutput=$(safe_cmd "${DOCKER}" ps --format '{{.Names}}' 2>/dev/null)
+        totalnamesoutput=$(safe_cmd "${DOCKER}" ps -a --format '{{.Names}}' 2>/dev/null)
+        local runningcount=0 totalcount=0
+
+        if [[ "${runningnamesoutput}" != "N/A" ]] && [[ -n "${runningnamesoutput}" ]]; then
+            runningcount=$(echo "${runningnamesoutput}" | "${WC}" -l)
+        fi
+        if [[ "${totalnamesoutput}" != "N/A" ]] && [[ -n "${totalnamesoutput}" ]]; then
+            totalcount=$(echo "${totalnamesoutput}" | "${WC}" -l)
+        fi
+
+        if [[ "${SHOW_DOCKER_STATUS}" == "true" ]]; then
+            printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Containers:" "${runningcount} / ${totalcount}"
+        fi
+
+        if [[ "${SHOW_DOCKER_RUNNING_LIST}" == "true" ]] && [[ "${runningcount}" -gt 0 ]] && [[ "${runningnamesoutput}" != "N/A" ]]; then
+            echo -e "${COLOR_LABEL}Running Containers:${RESET}"
+            local names_array=()
+            while IFS= read -r line; do
+                [[ -n "$line" ]] && names_array+=("$line")
+            done <<< "${runningnamesoutput}"
+            for ((i = 0; i < ${#names_array[@]}; i+=2)); do
+                if [[ $((i + 1)) -lt ${#names_array[@]} ]]; then
+                    printf " ${COLOR_VALUE}%-30s%-30s${RESET}\n" "${names_array[$i]}" "${names_array[$((i + 1))]}"
+                else
+                    printf " ${COLOR_VALUE}%-30s${RESET}\n" "${names_array[$i]}"
+                fi
+            done
+        fi
+
+    elif [[ "${SHOW_DOCKER}" == "true" ]]; then
+        echo -e "\n${COLOR_TITLE}• Docker${RESET}"
+        printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Docker:" "not installed"
+    fi
+}
+
+show_updates_info() {
+    if [[ "${SHOW_UPDATES}" = "true" ]]; then
+        echo -e "\n${COLOR_TITLE}• Updates Available${RESET}"
+        
+        local updates_count security_count
+        
+        if command -v apt >/dev/null 2>&1; then
+            updates_count=$(safe_cmd apt list --upgradable 2>/dev/null | "${GREP}" -v "Listing" | "${WC}" -l)
+            
+            if [[ "${updates_count}" =~ ^[0-9]+$ ]] && [[ "${updates_count}" -gt 0 ]]; then
+                printf "${COLOR_LABEL}%-22s${COLOR_YELLOW}%s packages${RESET}\n" "Total updates:" "${updates_count}"
+                
+                if [[ -x "/usr/lib/update-notifier/apt-check" ]]; then
+                    local apt_check_output
+                    apt_check_output=$(safe_cmd /usr/lib/update-notifier/apt-check 2>&1)
+                    security_count=$(echo "${apt_check_output}" | "${CUT}" -d';' -f2)
+                    
+                    if [[ "${security_count}" =~ ^[0-9]+$ ]] && [[ "${security_count}" -gt 0 ]]; then
+                        printf "${COLOR_LABEL}%-22s${COLOR_RED}%s security${RESET}\n" "Security updates:" "${security_count}"
+                    fi
+                fi
+                
+                echo -e "${COLOR_LABEL}Run 'sudo apt upgrade' to install updates${RESET}"
+            else
+                printf "${COLOR_LABEL}%-22s${COLOR_GREEN}%s${RESET}\n" "Status:" "System is up to date"
+            fi
+        else
+            printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Updates:" "apt not available"
+        fi
+    fi
+}
+
+show_security_info() {
+    if [[ "${SHOW_SECURITY}" != "true" ]]; then
+        return
+    fi
+
+    echo -e "\n${COLOR_TITLE}• Security${RESET}"
+
+    local failed_count failed_last
+    failed_count=$(journalctl -u ssh.service -u sshd.service --since "7 days ago" 2>/dev/null \
+        | grep -c "Failed password\|Invalid user\|authentication failure" 2>/dev/null || echo "0")
+    if [[ ! "${failed_count}" =~ ^[0-9]+$ ]]; then
+        failed_count=0
+    fi
+
+    if [[ "${failed_count}" -gt 0 ]]; then
+        failed_last=$(journalctl -u ssh.service -u sshd.service --since "7 days ago" -o short-iso 2>/dev/null \
+            | grep "Failed password\|Invalid user\|authentication failure" \
+            | tail -1 \
+            | awk '{print $1}' \
+            | xargs -I{} date -d "{}" "+%d %b %H:%M" 2>/dev/null || echo "")
+
+        printf "${COLOR_LABEL}%-22s${COLOR_RED}%s${RESET}" "Failed logins (7d):" "${failed_count} attempts"
+        if [[ -n "${failed_last}" ]]; then
+            printf "${COLOR_VALUE} (last: %s)${RESET}" "${failed_last}"
+        fi
+        echo
+    else
+        printf "${COLOR_LABEL}%-22s${COLOR_GREEN}%s${RESET}\n" "Failed logins:" "none since boot"
+    fi
+
+    local real_user
+    real_user=$(logname 2>/dev/null || echo "")
+    if [[ -n "${real_user}" ]]; then
+        local home_dir key_count
+        home_dir=$(getent passwd "${real_user}" | cut -d: -f6 2>/dev/null || echo "")
+        if [[ -f "${home_dir}/.ssh/authorized_keys" ]]; then
+            key_count=$(grep -c "^ssh-\|^ecdsa-\|^sk-" "${home_dir}/.ssh/authorized_keys" 2>/dev/null || true); key_count=${key_count:-0}
+            printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Authorized keys:" "${key_count} key(s)"
+        fi
+    fi
+}
+
+show_services_info() {
+  source /etc/dist-motd.conf || true
+
+  if [[ "${SERVICES_STATUS_ENABLED,,}" != "true" ]]; then
+    return
+  fi
+
+  echo -e "\n${COLOR_TITLE}• Services Status${RESET}"
+
+  if [[ ${#SERVICES[@]} -eq 0 ]]; then
+    printf "${COLOR_YELLOW}Настройте список сервисов через motd-set.${RESET}"
+    return
+  fi
+
+  for service in "${SERVICES[@]}"; do
+    if command -v systemctl >/dev/null 2>&1; then
+      if systemctl is-active --quiet "$service"; then
+        printf "${COLOR_LABEL}%-22s${COLOR_GREEN}%s${RESET}\n" "$service:" "active"
+      elif systemctl is-enabled --quiet "$service"; then
+        printf "${COLOR_LABEL}%-22s${COLOR_YELLOW}%s${RESET}\n" "$service:" "inactive"
+      else
+        printf "${COLOR_LABEL}%-22s${COLOR_RED}%s${RESET}\n" "$service:" "disabled/not installed"
+      fi
+    else
+      printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "$service:" "systemctl not available"
+    fi
+  done
+}
+
+main() {
+    show_logo
+    show_session_info
+    show_system_info
+    show_cpu_info
+    show_memory_info
+    show_network_info
+    show_firewall_info
+    show_docker_info
+    show_security_info
+    show_services_info
+    show_updates_info 
+    echo
+}
+
+if main; then
+    exit 0
+else
+    echo -e "${COLOR_RED}Ошибка при выполнении MOTD скрипта${RESET}" >&2
+    exit 1
+fi
+MOTD_EOF
+
+    "${CHMOD}" 755 "$build_dir/hook"
+    
+    if [[ ! -x "$build_dir/hook" ]]; then
+        log_error "${L_MOTD_SCRIPT_FAIL}"
+        exit 1
+    fi
+}
+
+create_settings_command() {
+    log_info "${L_SETTINGS_CMD_START}"
+    
+    cat > "$build_dir/motd-set" << SETTINGS_EOF
+#!/bin/bash
+
+readonly CONFIG="/etc/dist-motd.conf"
+readonly WHIPTAIL="/usr/bin/whiptail"
+readonly INSTALL_MARKER="/opt/motd/midas-motd-v2"
+
+load_motdset_lang() {
+    local lang="\${1:-ru}"
+    if [[ "\${lang}" == "en" ]]; then
+        MS_TITLE="MOTD v2.5.0"
+        MS_MENU_PROMPT="Choose action:"
+        MS_MENU_CONFIGURE="Configure MOTD display"
+        MS_MENU_SERVICES="Configure Services Status"
+        MS_MENU_UNINSTALL="Remove MIDAS MOTD"
+        MS_MENU_STATUS="Show installation status"
+        MS_MENU_EXIT="Exit"
+        MS_DISPLAY_TITLE="MOTD Display Settings"
+        MS_DISPLAY_PROMPT="Select what to display in MOTD:"
+        MS_DISPLAY_LOGO="MOTD header"
+        MS_DISPLAY_CPU="CPU load"
+        MS_DISPLAY_MEM="Memory and disk"
+        MS_DISPLAY_NET="Network traffic"
+        MS_DISPLAY_FW="UFW status"
+        MS_DISPLAY_FW_RULES="UFW rules"
+        MS_DISPLAY_DOCKER="Docker containers (master switch)"
+        MS_DISPLAY_DOCKER_STATUS="Running containers count"
+        MS_DISPLAY_DOCKER_LIST="Running containers list"
+        MS_DISPLAY_SECURITY="Security (failed logins, SSH keys)"
+        MS_DISPLAY_UPDATES="Available package updates"
+        MS_SAVED="Settings updated!\n\nCheck result with command: motd"
+        MS_SERVICES_TITLE="Services Status Settings"
+        MS_SERVICES_PROMPT="Choose action:"
+        MS_SERVICES_TOGGLE="Enable/Disable display"
+        MS_SERVICES_EDIT="Edit services list"
+        MS_SERVICES_BACK="Back"
+        MS_SERVICES_UPDATED="Services display option updated! Reconnect to apply changes."
+        MS_UNINSTALL_TITLE="Confirm removal"
+        MS_UNINSTALL_WARN="Remove the MIDAS MOTD commands and login hook? Settings and old backups are kept."
+        MS_UNINSTALL_SUCCESS="MIDAS MOTD removed. Settings and old backups were kept."
+        MS_UNINSTALL_ERROR="An error occurred during removal!"
+        MS_STATUS_TITLE="Installation status"
+        MS_STATUS_INSTALLED="Custom MOTD installed"
+        MS_STATUS_CONFIG="Configuration file"
+        MS_STATUS_SCRIPT_ACTIVE="MOTD script active"
+        MS_STATUS_SCRIPT_INACTIVE="MOTD script inactive"
+        MS_STATUS_INSTALLED_DATE="Installed"
+        MS_STATUS_NOT_INSTALLED="Custom MOTD not installed"
+        MS_ERROR_NO_CONFIG="Configuration file not found"
+        MS_ERROR_ROOT="Root privileges required.\n\nRun with sudo."
+        MS_ERROR_NO_WHIPTAIL="whiptail is not installed"
+        MS_LANG_TITLE="Language / Язык"
+        MS_LANG_PROMPT="Select interface language:"
+        MS_LANG_RU="Russian / Русский"
+        MS_LANG_EN="English / Английский"
+        MS_LANG_SAVED="Language changed. Restart motd-set to apply."
+        MS_THEME_TITLE="Color Theme"
+        MS_THEME_PROMPT="Select color theme for MOTD:"
+        MS_THEME_AUTO="Auto (detect from terminal)"
+        MS_THEME_DARK="Dark (for dark backgrounds)"
+        MS_THEME_LIGHT="Light (for light backgrounds)"
+        MS_THEME_SAVED="Theme saved. Run 'motd' to check result."
+        MS_MENU_THEME="Color Theme"
+        MS_MENU_IDENTITY="Server & hosting"
+        MS_IDENTITY_TITLE="Server & hosting"
+        MS_HOSTNAME="Change Linux hostname"
+        MS_SERVER_LABEL="Server display name"
+        MS_HOSTING_NAME="Hosting display name"
+        MS_HOSTING_REFRESH="Refresh hosting lookup"
+        MS_IDENTITY_WARNING="This changes the real hostname. Services using the old name may require reconfiguration. Continue?"
+
+    else
+        MS_TITLE="MOTD v2.5.0"
+        MS_MENU_PROMPT="Выберите действие:"
+        MS_MENU_CONFIGURE="Настроить отображение MOTD"
+        MS_MENU_SERVICES="Настроить Services Status"
+        MS_MENU_UNINSTALL="Удалить MIDAS MOTD"
+        MS_MENU_STATUS="Показать статус установки"
+        MS_MENU_EXIT="Выход"
+        MS_DISPLAY_TITLE="MOTD Display Settings"
+        MS_DISPLAY_PROMPT="Выберите, что отображать в MOTD:"
+        MS_DISPLAY_LOGO="Заголовок MOTD"
+        MS_DISPLAY_CPU="Загрузка процессора"
+        MS_DISPLAY_MEM="Память и диск"
+        MS_DISPLAY_NET="Сетевой трафик"
+        MS_DISPLAY_FW="Статус UFW"
+        MS_DISPLAY_FW_RULES="Правила UFW"
+        MS_DISPLAY_DOCKER="Контейнеры Docker (общий выключатель)"
+        MS_DISPLAY_DOCKER_STATUS="Количество запущенных контейнеров"
+        MS_DISPLAY_DOCKER_LIST="Список запущенных контейнеров"
+        MS_DISPLAY_SECURITY="Безопасность (неудачные логины, SSH ключи)"
+        MS_DISPLAY_UPDATES="Доступные обновления пакетов"
+        MS_SAVED="Настройки обновлены!\n\nПроверьте результат командой: motd"
+        MS_SERVICES_TITLE="Настройка Services Status"
+        MS_SERVICES_PROMPT="Выберите действие:"
+        MS_SERVICES_TOGGLE="Включить/Отключить отображение"
+        MS_SERVICES_EDIT="Настроить список сервисов"
+        MS_SERVICES_BACK="Назад"
+        MS_SERVICES_UPDATED="Опция отображения статуса сервисов обновлена! Чтобы изменения вступили в силу, переподключитесь."
+        MS_UNINSTALL_TITLE="Подтверждение удаления"
+        MS_UNINSTALL_WARN="Удалить команды и сценарий входа MIDAS MOTD? Настройки и старые копии сохранятся."
+        MS_UNINSTALL_SUCCESS="MIDAS MOTD удалён. Настройки и старые копии сохранены."
+        MS_UNINSTALL_ERROR="Произошла ошибка при удалении!"
+        MS_STATUS_TITLE="Статус установки"
+        MS_STATUS_INSTALLED="Установлен кастомный MOTD"
+        MS_STATUS_CONFIG="Конфигурационный файл"
+        MS_STATUS_SCRIPT_ACTIVE="MOTD скрипт активен"
+        MS_STATUS_SCRIPT_INACTIVE="MOTD скрипт неактивен"
+        MS_STATUS_INSTALLED_DATE="Установлен"
+        MS_STATUS_NOT_INSTALLED="Кастомный MOTD не установлен"
+        MS_ERROR_NO_CONFIG="Конфигурационный файл не найден"
+        MS_ERROR_ROOT="Требуются права суперпользователя.\n\nЗапустите с sudo."
+        MS_ERROR_NO_WHIPTAIL="whiptail не установлен"
+        MS_LANG_TITLE="Language / Язык"
+        MS_LANG_PROMPT="Выберите язык интерфейса:"
+        MS_LANG_RU="Russian / Русский"
+        MS_LANG_EN="English / Английский"
+        MS_LANG_SAVED="Язык изменён. Перезапустите motd-set для применения."
+        MS_THEME_TITLE="Цветовая тема"
+        MS_THEME_PROMPT="Выберите цветовую тему для MOTD:"
+        MS_THEME_AUTO="Авто (определять по терминалу)"
+        MS_THEME_DARK="Тёмная (для тёмного фона)"
+        MS_THEME_LIGHT="Светлая (для светлого фона)"
+        MS_THEME_SAVED="Тема сохранена. Запустите 'motd' для проверки."
+        MS_MENU_THEME="Цветовая тема"
+        MS_MENU_IDENTITY="Сервер и хостер"
+        MS_IDENTITY_TITLE="Сервер и хостер"
+        MS_HOSTNAME="Изменить hostname Linux"
+        MS_SERVER_LABEL="Отображаемое имя сервера"
+        MS_HOSTING_NAME="Название хостера"
+        MS_HOSTING_REFRESH="Обновить определение хостера"
+        MS_IDENTITY_WARNING="Будет изменено настоящее имя Linux. Сервисы, использующие старое имя, могут потребовать настройки. Продолжить?"
+
+    fi
+}
+
+_MOTDSET_LANG="\$(grep '^MOTDSET_LANG=' "\${CONFIG}" 2>/dev/null | cut -d= -f2 | tr -d '\"' || echo 'ru')"
+[[ -z "\${_MOTDSET_LANG}" ]] && _MOTDSET_LANG="ru"
+load_motdset_lang "\${_MOTDSET_LANG}"
+
+reload_midas_ssh() {
+    if systemctl is-active --quiet ssh.service; then
+        systemctl reload ssh.service
+    elif systemctl is-active --quiet sshd.service; then
+        systemctl reload sshd.service
+    else
+        return 0
+    fi
+}
+
+restore_login_defaults() {
+    local backup=/opt/motd/login-defaults
+    local dropin=/etc/ssh/sshd_config.d/00-midas-motd.conf
+    [[ -d "\$backup" ]] || return 0
+    if [[ -f "\$backup/ssh-owned" ]]; then
+        if [[ -e "\$dropin" ]]; then
+            cmp -s "\$dropin" "\$backup/ssh-owned" || { echo "SSH drop-in was modified; refusing to remove it" >&2; return 1; }
+            rm -f -- "\$dropin" || return 1
+        fi
+        if ! /usr/sbin/sshd -t || ! reload_midas_ssh; then
+            cp -a -- "\$backup/ssh-owned" "\$dropin"
+            return 1
+        fi
+    fi
+    if [[ -f "\$backup/motd" && -f /etc/motd && ! -s /etc/motd && ! -L /etc/motd ]]; then
+        cp -a -- "\$backup/motd" /etc/motd || return 1
+    fi
+    if [[ -f "\$backup/uname-mode" && -f /etc/update-motd.d/10-uname && ! -L /etc/update-motd.d/10-uname ]]; then
+        chmod "\$(cat "\$backup/uname-mode")" /etc/update-motd.d/10-uname || return 1
+    fi
+    rm -rf -- "\$backup"
+}
+
+uninstall_custom_motd() {
+    [[ -f "\${INSTALL_MARKER}" ]] || return 1
+    restore_login_defaults || return 1
+    # Keep settings and any backup from the old installer.
+    /bin/rm -f -- /etc/update-motd.d/00-dist-motd /usr/local/bin/motd /usr/local/bin/motd-set || return 1
+    /bin/rm -f -- "\${INSTALL_MARKER}"
+}
+
+check_setting() {
+    local setting="\$1"
+    if /bin/grep -q "\${setting}=true" "\${CONFIG}" 2>/dev/null; then
+        echo "ON"
+    else
+        echo "OFF"
+    fi
+}
+
+change_theme() {
+    local current_theme="\$(grep '^COLOR_THEME=' "\${CONFIG}" 2>/dev/null | cut -d= -f2 | tr -d '"' || echo 'auto')"
+    [[ -z "\${current_theme}" ]] && current_theme="auto"
+
+    local new_theme
+    new_theme=\$("\${WHIPTAIL}" --title "\${MS_THEME_TITLE}" --menu "\${MS_THEME_PROMPT}" 11 55 3 \
+        "auto"  "\${MS_THEME_AUTO}" \
+        "dark"  "\${MS_THEME_DARK}" \
+        "light" "\${MS_THEME_LIGHT}" \
+        3>&1 1>&2 2>&3) || return
+
+    if /bin/grep -q '^COLOR_THEME=' "\${CONFIG}"; then
+        /bin/sed -i "s|^COLOR_THEME=.*|COLOR_THEME=\${new_theme}|" "\${CONFIG}"
+    else
+        echo "COLOR_THEME=\${new_theme}" >> "\${CONFIG}"
+    fi
+
+    "\${WHIPTAIL}" --title "\${MS_THEME_TITLE}" --msgbox "\${MS_THEME_SAVED}" 8 50
+}
+
+change_language() {
+    local current_lang="\$(grep '^MOTDSET_LANG=' "\${CONFIG}" 2>/dev/null | cut -d= -f2 | tr -d '\"' || echo 'ru')"
+    [[ -z "\${current_lang}" ]] && current_lang="ru"
+
+    local new_lang
+    new_lang=\$("\${WHIPTAIL}" --title "\${MS_LANG_TITLE}" --menu "\${MS_LANG_PROMPT}" 10 50 2 \
+        "ru" "\${MS_LANG_RU}" \
+        "en" "\${MS_LANG_EN}" \
+        3>&1 1>&2 2>&3) || return
+
+    if /bin/grep -q '^MOTDSET_LANG=' "\${CONFIG}"; then
+        /bin/sed -i "s|^MOTDSET_LANG=.*|MOTDSET_LANG=\${new_lang}|" "\${CONFIG}"
+    else
+        echo "MOTDSET_LANG=\${new_lang}" >> "\${CONFIG}"
+    fi
+
+    load_motdset_lang "\${new_lang}"
+    "\${WHIPTAIL}" --title "\${MS_LANG_TITLE}" --msgbox "\${MS_LANG_SAVED}" 8 50
+}
+
+
+midas_set_config() {
+    local key="\$1" value="\$2" encoded
+    encoded=\$(printf '%q' "\$value")
+    if grep -q "^\${key}=" "\$CONFIG"; then
+        sed -i "s|^\${key}=.*|\${key}=\${encoded}|" "\$CONFIG"
+    else
+        printf '%s=%s\n' "\$key" "\$encoded" >> "\$CONFIG"
+    fi
+}
+
+midas_rename_hostname() {
+    local old new old_static tmp cfg
+    old=\$(hostname)
+    new=\$(whiptail --title "\${MS_HOSTNAME}" --inputbox \
+        "Current: \$old\nNew hostname (a-z, 0-9, hyphen):" 11 68 "\$old" 3>&1 1>&2 2>&3) || return
+    [[ "\$new" == "\$old" ]] && return
+    if [[ ! "\$new" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$ ]]; then
+        whiptail --msgbox "Invalid hostname" 8 55; return
+    fi
+    whiptail --yesno "\${MS_IDENTITY_WARNING}\n\$old → \$new" 12 72 || return
+    mkdir -p /var/backups/midas-motd
+    local backup="/var/backups/midas-motd/hostname-\$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "\$backup"
+    cp -a /etc/hostname "\$backup/" 2>/dev/null || true
+    cp -a /etc/hosts "\$backup/" 2>/dev/null || true
+    if [[ -e /etc/cloud/cloud.cfg.d/99-zz-midas-hostname.cfg ]]; then
+        cp -a /etc/cloud/cloud.cfg.d/99-zz-midas-hostname.cfg "\$backup/cloud.cfg" || true
+    fi
+    if ! hostnamectl set-hostname "\$new"; then
+        whiptail --msgbox "hostnamectl failed" 8 55; return
+    fi
+    if [[ -f /etc/hosts ]]; then
+        tmp=\$(mktemp)
+        # Replace exact old hostname tokens, retaining all IPs and aliases.
+        awk -v old="\$old" -v new="\$new" '{
+          if (\$1 !~ /^#/) for(i=2;i<=NF;i++) if(\$i==old) \$i=new
+          print
+        }' /etc/hosts > "\$tmp"
+        cat "\$tmp" > /etc/hosts
+        rm -f "\$tmp"
+    fi
+    if [[ -d /etc/cloud/cloud.cfg.d ]]; then
+        printf 'preserve_hostname: true\n' > /etc/cloud/cloud.cfg.d/99-zz-midas-hostname.cfg
+    fi
+    if [[ "\$(hostname)" != "\$new" ]]; then
+        hostnamectl set-hostname "\$old" || true
+        [[ ! -f "\$backup/hosts" ]] || cp -a "\$backup/hosts" /etc/hosts
+        [[ ! -f "\$backup/hostname" ]] || cp -a "\$backup/hostname" /etc/hostname
+        whiptail --msgbox "Hostname verification failed; rollback attempted" 9 65
+        return
+    fi
+    whiptail --msgbox "Hostname: \$new\nReopen your SSH session to update the shell prompt." 9 68
+}
+
+configure_identity() {
+    local choice val
+    while true; do
+        choice=\$(whiptail --title "\${MS_IDENTITY_TITLE}" --menu \
+            "\${MS_MENU_PROMPT}" 18 75 8 \
+            "1" "\${MS_HOSTNAME}" \
+            "2" "\${MS_SERVER_LABEL}" \
+            "3" "\${MS_HOSTING_NAME}" \
+            "4" "\${MS_HOSTING_REFRESH}" \
+            "0" "\${MS_MENU_EXIT}" 3>&1 1>&2 2>&3) || break
+        case "\$choice" in
+            1) midas_rename_hostname ;;
+            2) val=\$(whiptail --inputbox "\${MS_SERVER_LABEL} (empty = hostname)" 10 70 \
+                "" 3>&1 1>&2 2>&3) || continue
+               midas_set_config SERVER_LABEL "\$val" ;;
+            3) val=\$(whiptail --inputbox "\${MS_HOSTING_NAME} (empty = automatic)" 10 70 \
+                "" 3>&1 1>&2 2>&3) || continue
+               midas_set_config HOSTING_NAME "\$val" ;;
+            4) if command -v curl >/dev/null 2>&1; then
+                   val=\$(curl -4 -fsS --connect-timeout 2 --max-time 4 https://ipinfo.io/org 2>/dev/null | head -c 120 || true)
+                   [[ -z "\$val" ]] || printf '%s\n' "\$val" > /var/cache/midas-motd-provider
+               fi
+               whiptail --msgbox "\${val:-Unknown}" 9 65 ;;
+            0) break ;;
+        esac
+    done
+}
+
+show_main_menu() {
+    while true; do
+        CHOICE=\$("\${WHIPTAIL}" --title "\${MS_TITLE}" --menu \
+        "\${MS_MENU_PROMPT}" 19 70 8 \
+        "1" "\${MS_MENU_CONFIGURE}" \
+        "2" "\${MS_MENU_SERVICES}" \
+        "3" "\${MS_MENU_UNINSTALL}" \
+        "4" "\${MS_MENU_STATUS}" \
+        "5" "\${MS_MENU_THEME}" \
+        "6" "Language / Язык" \
+        "7" "\${MS_MENU_IDENTITY}" \
+        "8" "\${MS_MENU_EXIT}" \
+        3>&1 1>&2 2>&3)
+        
+        case \$CHOICE in
+            1) configure_motd_display ;;
+            2) manage_services_status_menu ;;
+            3) confirm_uninstall ;;
+            4) show_installation_status ;;
+            5) change_theme ;;
+            6) change_language ;;
+            7) configure_identity ;;
+            8) exit 0 ;;
+            *) exit 0 ;;
+        esac
+    done
+}
+
+configure_motd_display() {
+    if [[ ! -f "\${CONFIG}" ]]; then
+        "\${WHIPTAIL}" --title "Error" --msgbox "\${MS_ERROR_NO_CONFIG}: \${CONFIG}" 8 60
+        return
+    fi
+    
+    CHOICES=\$("\${WHIPTAIL}" --title "\${MS_DISPLAY_TITLE}" --checklist \
+    "\${MS_DISPLAY_PROMPT}" 24 80 13 \
+    "SHOW_LOGO"               "\${MS_DISPLAY_LOGO}"          "\$(check_setting 'SHOW_LOGO')" \
+    "SHOW_HOSTING"            "Хостер / Hosting"           "\$(check_setting 'SHOW_HOSTING')" \
+    "SHOW_STORAGE_MODEL"      "SSD / Disk model"           "\$(check_setting 'SHOW_STORAGE_MODEL')" \
+    "SHOW_CPU"                "\${MS_DISPLAY_CPU}"           "\$(check_setting 'SHOW_CPU')" \
+    "SHOW_MEM"                "\${MS_DISPLAY_MEM}"           "\$(check_setting 'SHOW_MEM')" \
+    "SHOW_NET"                "\${MS_DISPLAY_NET}"           "\$(check_setting 'SHOW_NET')" \
+    "SHOW_FIREWALL"           "\${MS_DISPLAY_FW}"            "\$(check_setting 'SHOW_FIREWALL')" \
+    "SHOW_FIREWALL_RULES"     "\${MS_DISPLAY_FW_RULES}"      "\$(check_setting 'SHOW_FIREWALL_RULES')" \
+    "SHOW_DOCKER"             "\${MS_DISPLAY_DOCKER}"        "\$(check_setting 'SHOW_DOCKER')" \
+    "SHOW_DOCKER_STATUS"      "\${MS_DISPLAY_DOCKER_STATUS}" "\$(check_setting 'SHOW_DOCKER_STATUS')" \
+    "SHOW_DOCKER_RUNNING_LIST" "\${MS_DISPLAY_DOCKER_LIST}"  "\$(check_setting 'SHOW_DOCKER_RUNNING_LIST')" \
+    "SHOW_SECURITY"           "\${MS_DISPLAY_SECURITY}"      "\$(check_setting 'SHOW_SECURITY')" \
+    "SHOW_UPDATES"            "\${MS_DISPLAY_UPDATES}"       "\$(check_setting 'SHOW_UPDATES')" \
+    3>&1 1>&2 2>&3)
+    
+    if [[ \$? -eq 0 ]]; then
+        local VARIABLES=(
+            "SHOW_LOGO" "SHOW_HOSTING" "SHOW_STORAGE_MODEL" "SHOW_CPU" "SHOW_MEM" "SHOW_NET"
+            "SHOW_FIREWALL" "SHOW_FIREWALL_RULES"
+            "SHOW_DOCKER" "SHOW_DOCKER_STATUS" "SHOW_DOCKER_RUNNING_LIST"
+            "SHOW_SECURITY" "SHOW_UPDATES"
+        )
+        
+        for var in "\${VARIABLES[@]}"; do
+            if echo "\${CHOICES}" | /bin/grep -q "\${var}"; then
+                /bin/sed -i "s/^\${var}=.*/\${var}=true/" "\${CONFIG}"
+            else
+                /bin/sed -i "s/^\${var}=.*/\${var}=false/" "\${CONFIG}"
+            fi
+        done
+
+        if ! /bin/grep -q "^SHOW_SECURITY=" "\${CONFIG}"; then
+            if echo "\${CHOICES}" | /bin/grep -q "SHOW_SECURITY"; then
+                echo "SHOW_SECURITY=true" >> "\${CONFIG}"
+            else
+                echo "SHOW_SECURITY=false" >> "\${CONFIG}"
+            fi
+        fi
+        
+        "\${WHIPTAIL}" --title "OK" --msgbox "\${MS_SAVED}" 10 50
+    fi
+}
+
+manage_services_status_menu() {
+  while true; do
+    CHOICE=\$(whiptail --title "\${MS_SERVICES_TITLE}" --menu "\${MS_SERVICES_PROMPT}" 12 55 3 \
+      "1" "\${MS_SERVICES_TOGGLE}" \
+      "2" "\${MS_SERVICES_EDIT}" \
+      "0" "\${MS_SERVICES_BACK}" 3>&1 1>&2 2>&3)
+
+    exitstatus=\$?
+    if [ \$exitstatus != 0 ]; then
+      break
+    fi
+
+    case "\$CHOICE" in
+      "1") toggle_services_status ;;
+      "2") edit_services_list ;;
+      "0") break ;;
+    esac
+  done
+}
+
+toggle_services_status() {
+  source "\$CONFIG" || true
+
+  if [[ "\$SERVICES_STATUS_ENABLED" == "true" ]]; then
+    sed -i 's/^SERVICES_STATUS_ENABLED=true/SERVICES_STATUS_ENABLED=false/' "\$CONFIG"
+  else
+    if ! grep -q '^SERVICES_STATUS_ENABLED=' "\$CONFIG"; then
+      echo 'SERVICES_STATUS_ENABLED=true' >> "\$CONFIG"
+    else
+      sed -i 's/^SERVICES_STATUS_ENABLED=.*/SERVICES_STATUS_ENABLED=true/' "\$CONFIG"
+    fi
+  fi
+
+  whiptail --msgbox "\${MS_SERVICES_UPDATED}" 8 70
+}
+
+edit_services_list() {
+  local config_file="/etc/dist-motd.conf"
+
+  if [ ! -f "\$config_file" ]; then
+    echo 'SERVICES=()' > "\$config_file"
+  fi
+
+  nano "\$config_file"
+}
+
+confirm_uninstall() {
+    "\${WHIPTAIL}" --title "\${MS_UNINSTALL_TITLE}" --yesno "\${MS_UNINSTALL_WARN}" 12 70 || return 0
+    if uninstall_custom_motd; then
+        "\${WHIPTAIL}" --title "OK" --msgbox "\${MS_UNINSTALL_SUCCESS}" 10 54
+        exit 0
+    fi
+    "\${WHIPTAIL}" --title "Error" --msgbox "\${MS_UNINSTALL_ERROR}" 10 54
+}
+
+show_installation_status() {
+    local status_info=""
+    
+    if [[ -f "\${INSTALL_MARKER}" ]]; then
+        status_info+="✓ \${MS_STATUS_INSTALLED}\n"
+        
+        if [[ -f "\${CONFIG}" ]]; then
+            status_info+="✓ \${MS_STATUS_CONFIG}: \${CONFIG}\n"
+        else
+            status_info+="✗ \${MS_STATUS_CONFIG} not found\n"
+        fi
+        
+        if [[ -x "/etc/update-motd.d/00-dist-motd" ]]; then
+            status_info+="✓ \${MS_STATUS_SCRIPT_ACTIVE}\n"
+        else
+            status_info+="✗ \${MS_STATUS_SCRIPT_INACTIVE}\n"
+        fi
+        
+        if [[ -f "\${INSTALL_MARKER}" ]]; then
+            local install_date
+            install_date=\$(cat "\${INSTALL_MARKER}")
+            status_info+="📅 \${MS_STATUS_INSTALLED_DATE}: \${install_date}\n"
+        fi
+        
+    else
+        status_info+="✗ \${MS_STATUS_NOT_INSTALLED}\n"
+    fi
+    
+    "\${WHIPTAIL}" --title "\${MS_STATUS_TITLE}" --msgbox "\${status_info}" 15 70
+}
+
+if [[ "\${EUID}" -ne 0 ]]; then
+    "\${WHIPTAIL}" --title "Error" --msgbox "\${MS_ERROR_ROOT}" 8 50
+    exit 1
+fi
+
+if [[ ! -x "\${WHIPTAIL}" ]]; then
+    echo "\${MS_ERROR_NO_WHIPTAIL}" >&2
+    exit 1
+fi
+
+show_main_menu
+SETTINGS_EOF
+
+    "${CHMOD}" 755 "$build_dir/motd-set"
+    
+    if [[ ! -x "$build_dir/motd-set" ]]; then
+        log_error "${L_SETTINGS_CMD_FAIL}"
+        exit 1
+    fi
+}
+
+create_motd_command() {
+    log_info "${L_MOTD_CMD_START}"
+    
+    cat > "$build_dir/motd" << 'CMD_EOF'
+#!/bin/bash
+
+readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
+
+if [[ -x "${MOTD_SCRIPT}" ]]; then
+    "${MOTD_SCRIPT}"
+else
+    echo "MOTD скрипт не найден или недоступен" >&2
+    exit 1
+fi
+CMD_EOF
+
+    "${CHMOD}" 755 "$build_dir/motd"
+    
+    if [[ ! -x "$build_dir/motd" ]]; then
+        log_error "${L_MOTD_CMD_FAIL}"
+        exit 1
+    fi
+}
+
+reload_midas_ssh() {
+    if systemctl is-active --quiet ssh.service; then
+        systemctl reload ssh.service
+    elif systemctl is-active --quiet sshd.service; then
+        systemctl reload sshd.service
+    else
+        return 0
+    fi
+}
+
+configure_login_defaults() {
+    local backup=/opt/motd/login-defaults
+    local dropin=/etc/ssh/sshd_config.d/00-midas-motd.conf
+    install -d -m 0700 -- "$backup"
+    if [[ -f /etc/motd && ! -L /etc/motd ]]; then
+        [[ -f "$backup/motd" ]] || cp -a -- /etc/motd "$backup/motd"
+        truncate -s 0 /etc/motd
+    fi
+    if [[ -f /etc/update-motd.d/10-uname && ! -L /etc/update-motd.d/10-uname ]]; then
+        [[ -f "$backup/uname-mode" ]] || stat -c '%a' /etc/update-motd.d/10-uname > "$backup/uname-mode"
+        chmod a-x /etc/update-motd.d/10-uname
+    fi
+    [[ -x /usr/sbin/sshd ]] || return 0
+    if ! /usr/sbin/sshd -t; then
+        log_warn "SSH configuration invalid; leaving SSH unchanged"
+        return 0
+    fi
+    if /usr/sbin/sshd -T | grep -Fx 'printlastlog no' >/dev/null; then
+        return 0
+    fi
+    if [[ -e "$dropin" || -L "$dropin" ]]; then
+        log_warn "Existing SSH drop-in; leaving SSH unchanged: $dropin"
+        return 0
+    fi
+    mkdir -p -- /etc/ssh/sshd_config.d
+    printf 'PrintLastLog no\n' > "$backup/ssh-owned"
+    install -m 0644 -- "$backup/ssh-owned" "$dropin"
+    if ! /usr/sbin/sshd -t || ! /usr/sbin/sshd -T | grep -Fx 'printlastlog no' >/dev/null || ! reload_midas_ssh; then
+        rm -f -- "$dropin" "$backup/ssh-owned"
+        reload_midas_ssh || true
+        log_warn "Could not disable SSH Last login; SSH change rolled back"
+    fi
+}
+
+main() {
+    check_root
+    validate_system
+    select_language
+    load_language_strings
+    # Keep the original language/theme/confirmation prompts so scripted input
+    # and interactive upgrades have the same ordering as before.
+    select_theme
+    check_existing_installation
+
+    install_dependencies
+    build_dir=$(mktemp -d)
+    if [[ ! -f "$CONFIG_FILE" ]]; then create_config; fi
+    create_motd_script
+    create_settings_command
+    create_motd_command
+
+    bash -n "$build_dir/hook"
+    bash -n "$build_dir/motd-set"
+    bash -n "$build_dir/motd"
+    if [[ -f "$build_dir/config" ]]; then bash -n "$build_dir/config"; fi
+
+    "${MKDIR}" -p -- /etc/update-motd.d /usr/local/bin "$STATE_DIR"
+    # Record ownership before publishing, so a partially interrupted first
+    # installation can be retried without treating its files as unmanaged.
+    if [[ ! -f "$INSTALL_MARKER" ]]; then
+        date > "$build_dir/marker"
+        publish_file "$build_dir/marker" "$INSTALL_MARKER" 0644
+    fi
+    if [[ -f "$build_dir/config" ]]; then
+        publish_file "$build_dir/config" "$CONFIG_FILE" 0644
+    fi
+    # Replace the legacy menu before either of the executables it manages.
+    publish_file "$build_dir/motd-set" "$CMD_SETTINGS" 0755
+    publish_file "$build_dir/hook" "$MOTD_SCRIPT" 0755
+    publish_file "$build_dir/motd" "$CMD_MOTD" 0755
+
+    configure_login_defaults
+
+    log_info "${L_INSTALL_DONE}"
+    printf '%s\n' "${L_BANNER_MOTD}" "${L_BANNER_SET}" "${L_BANNER_REMOVE}"
+}
+
+main "$@"
