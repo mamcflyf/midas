@@ -510,15 +510,23 @@ midas_label() {
 }
 
 midas_provider() {
-    if [[ -n "${HOSTING_NAME:-}" ]]; then printf '%s' "$HOSTING_NAME"; return; fi
+    if [[ -n "${HOSTING_NAME:-}" ]]; then
+        printf '%s' "$HOSTING_NAME"
+        return
+    fi
     local cache="/var/cache/midas-motd-provider"
+    local provider
     if [[ -s "$cache" ]]; then
-        cat "$cache"
+        provider=$(cat "$cache")
+        if [[ "$provider" =~ ^(AS[0-9]+)[[:space:]]+(.+)$ ]]; then
+            printf '%s | %s' "${BASH_REMATCH[2]}" "${BASH_REMATCH[1]}"
+        else
+            printf '%s' "$provider"
+        fi
     else
         printf '%s' "Unknown"
     fi
 }
-
 midas_extra_system() {
     if [[ -n "${SERVER_LABEL:-}" ]]; then
         printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" \
