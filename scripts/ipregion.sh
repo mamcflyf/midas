@@ -2298,8 +2298,15 @@ check_doh() {
     return 1
 }
 
+clear_interactive_screen() {
+  if [[ $JSON_OUTPUT != true && $VERBOSE != true && -t 1 && -t 2 && -n ${TERM:-} && ${TERM:-} != dumb ]]; then
+    printf '\033[2J\033[H'
+  fi
+}
+
 main() {
   parse_arguments "$@"
+  clear_interactive_screen
 
   if [[ -n "$SOURCE_IP" ]]; then
     [[ "$IPV6_ONLY" != true && -z "$PROXY_ADDR" && -z "$INTERFACE_NAME" ]] || error_exit "--source conflicts with IPv6, proxy or interface"
@@ -2351,6 +2358,7 @@ main() {
     trap - INT TERM
   fi
 
+  clear_interactive_screen
   print_results
 
 }
@@ -2465,6 +2473,7 @@ entrypoint() {
     case "$arg" in --source|--single|-i|--interface|-p|--proxy|-6|--ipv6|-h|--help) main "$@"; return $?;; esac
   done
   parse_arguments "$@"
+  clear_interactive_screen
   install_dependencies
   check_doh
   while read -r addr; do
@@ -2481,7 +2490,7 @@ entrypoint() {
     if [[ $(jq -r '.ipv6 // empty' <<< "$result") != '' ]]; then outputs+=("$result"); fi
   fi
   data=$(printf '%s\n' "${outputs[@]}" | jq -s '.') || return 1
-  if [[ $JSON_OUTPUT == true ]]; then jq '{sources:.}' <<< "$data"; else print_combined "$data"; fi
+  if [[ $JSON_OUTPUT == true ]]; then jq '{sources:.}' <<< "$data"; else clear_interactive_screen; print_combined "$data"; fi
 }
 trap '[[ -z "$SPINNER_SERVICE_FILE" ]] || rm -f "$SPINNER_SERVICE_FILE"' EXIT
 entrypoint "$@"
