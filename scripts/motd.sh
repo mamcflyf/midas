@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-readonly MOTD_VERSION="1.2.21"
+readonly MOTD_VERSION="1.2.22"
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly CONFIG_FILE="/etc/dist-motd.conf"
 readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
@@ -1076,32 +1076,28 @@ collect_updates() {
     printf '%s %s' "$count" "$security"
 }
 
-show_updates_info() {
-    if [[ "${SHOW_UPDATES}" = "true" ]]; then
-        echo -e "\n${COLOR_TITLE}• Updates Available${RESET}"
-        
-        local updates_count security_count
-        
-        if command -v apt >/dev/null 2>&1; then
-            local result
-            if ! result=$(cached_value updates 900 collect_updates); then
-                printf "${COLOR_LABEL}%-22s${COLOR_YELLOW}%s${RESET}\n" "Status:" "N/A"; return
-            fi
-            read -r updates_count security_count <<< "$result"
-            
-            if [[ "${updates_count}" =~ ^[0-9]+$ ]] && [[ "${updates_count}" -gt 0 ]]; then
-                printf "${COLOR_LABEL}%-22s${COLOR_YELLOW}%s packages${RESET}\n" "Total updates:" "${updates_count}"
-                
-                if [[ "${security_count}" =~ ^[0-9]+$ ]] && [[ "${security_count}" -gt 0 ]]; then
-                    printf "${COLOR_LABEL}%-22s${COLOR_RED}%s security${RESET}\n" "Security updates:" "${security_count}"
-                fi
+system_status_line() {
+    printf '%b●%b %b%s%b\n' "$1" "$RESET" "$COLOR_VALUE" "$2" "$RESET"
+}
 
-                echo -e "${COLOR_LABEL}Run 'sudo apt upgrade' to install updates${RESET}"
-            else
-                printf "${COLOR_LABEL}%-22s${COLOR_GREEN}%s${RESET}\n" "Status:" "System is up to date"
+show_updates_info() {
+    [[ "$SHOW_UPDATES" == true ]] || return 0
+    local result updates_count security_count
+    if ! command -v apt >/dev/null 2>&1; then
+        system_status_line "$COLOR_YELLOW" 'apt not available'
+    elif ! result=$(cached_value updates 900 collect_updates); then
+        system_status_line "$COLOR_YELLOW" 'Update status unavailable'
+    else
+        read -r updates_count security_count <<< "$result"
+        if [[ ! "$updates_count" =~ ^[0-9]+$ ]]; then
+            system_status_line "$COLOR_YELLOW" 'Update status unavailable'
+        elif (( updates_count > 0 )); then
+            system_status_line "$COLOR_YELLOW" "$updates_count package updates available"
+            if [[ "$security_count" =~ ^[0-9]+$ ]] && (( security_count > 0 )); then
+                system_status_line "$COLOR_RED" "$security_count security updates available"
             fi
         else
-            printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Updates:" "apt not available"
+            system_status_line "$COLOR_GREEN" 'System is up to date'
         fi
     fi
 }
@@ -1256,16 +1252,28 @@ show_connectivity() {
 }
 show_attention() {
     [[ ${SHOW_ATTENTION:-true} == true ]] || return 0
-    local disk msg
+    local disk msg color
     [[ -e /run/reboot-required || ${KERNEL_REBOOT:-false} == true ]] && ALERTS+=("Kernel/system reboot required")
     disk=$(df -P / 2>/dev/null | awk 'NR==2 {gsub(/%/,"",$5);print $5}')
-    [[ "$disk" =~ ^[0-9]+$ ]] && (( disk >= 80 )) && ALERTS+=("High disk usage ($disk%)")
+    [[ "$disk" =~ ^[0-9]+$ ]] && (( disk >= 80 )) && { if (( disk >= 95 )); then ALERTS+=("Critical disk usage ($disk%)"); else ALERTS+=("High disk usage ($disk%)"); fi; }
     if [[ "$HEALTH_STEAL" != N/A ]] && LC_ALL=C awk -v v="$HEALTH_STEAL" 'BEGIN {exit !(v>=10)}'; then ALERTS+=("High CPU steal ($HEALTH_STEAL%)"); fi
     [[ "$HEALTH_FAILED" =~ ^[0-9]+$ ]] && (( HEALTH_FAILED > 0 )) && ALERTS+=("Failed services ($HEALTH_FAILED)")
     [[ "$HEALTH_OOM" =~ ^[0-9]+$ ]] && (( HEALTH_OOM > 0 )) && ALERTS+=("OOM kills this boot ($HEALTH_OOM)")
     (( ${#ALERTS[@]} )) || return 0
-    printf '\n%b• Attention Required%b\n' "$COLOR_TITLE" "$RESET"
-    for msg in "${ALERTS[@]}"; do printf '%b● %s%b\n' "$COLOR_YELLOW" "$msg" "$RESET"; done
+    for msg in "${ALERTS[@]}"; do
+        color="$COLOR_YELLOW"
+        case "$msg" in
+            'Critical disk usage'*|'Failed services'*|'OOM kills'*|Docker:*) color="$COLOR_RED" ;;
+        esac
+        system_status_line "$color" "$msg"
+    done
+}
+
+show_system_status() {
+    local output
+    output=$(show_updates_info; show_attention)
+    [[ -n "$output" ]] || return 0
+    printf '\n%b• System Status%b\n%s\n' "$COLOR_TITLE" "$RESET" "$output"
 }
 
 main() {
@@ -1281,8 +1289,7 @@ main() {
     show_docker_info
     show_security_info
     show_services_info
-    show_updates_info
-    show_attention
+    show_system_status
     echo
 }
 
