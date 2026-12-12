@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-readonly MOTD_VERSION="1.3.3"
+readonly MOTD_VERSION="1.3.4"
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly CONFIG_FILE="/etc/dist-motd.conf"
 readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
@@ -1075,6 +1075,7 @@ show_docker_info() {
         if [[ "${SHOW_DOCKER_RUNNING_LIST}" == "true" ]] && [[ "${runningcount}" -gt 0 ]] && [[ "${runningnamesoutput}" != "N/A" ]]; then
             local width col=0 item_width dot_color
             width=$CONTENT_COLS
+            (( width > 76 )) && width=76
             while read -r name state; do
                 [[ -n "$name" ]] || continue
                 item_width=$(( ${#name} + 2 ))
