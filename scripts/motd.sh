@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-readonly MOTD_VERSION="1.2.20"
+readonly MOTD_VERSION="1.2.21"
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly CONFIG_FILE="/etc/dist-motd.conf"
 readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
@@ -247,6 +247,9 @@ SHOW_FIREWALL_RULES=true
 SHOW_KERNEL_UPDATES=true
 SHOW_UPDATES=true
 SHOW_SECURITY=false
+SHOW_HEALTH=true
+SHOW_CONNECTIVITY=true
+SHOW_ATTENTION=true
 SERVICES_STATUS_ENABLED=false
 
 # Add the required services here to display the status, for example SERVICES=(crowdsec ufw netbird)
@@ -559,7 +562,7 @@ show_kernel_version() {
     local status
     status=$(cached_value "kernel-$running" 900 kernel_status "$running" "${BASH_REMATCH[2]}") || status=""
     case "$status" in
-        Reboot) printf " ${COLOR_RED}(Reboot)${RESET}" ;;
+        Reboot) KERNEL_REBOOT=true; printf " ${COLOR_RED}(Reboot)${RESET}" ;;
         Update) printf " ${COLOR_YELLOW}(Update)${RESET}" ;;
         Latest) printf " ${COLOR_GREEN}(Latest)${RESET}" ;;
     esac
@@ -1026,6 +1029,7 @@ show_docker_info() {
         while read -r name state; do
             [[ -n "$name" ]] || continue
             ((totalcount+=1))
+            [[ "$state" == running ]] || ALERTS+=("Docker: $name ($state)")
             if [[ "$state" == running || "$state" == paused ]]; then
                 ((runningcount+=1))
                 runningnamesoutput+="${runningnamesoutput:+$'\n'}$name $state"
@@ -1177,18 +1181,108 @@ show_services_info() {
   done
 }
 
+HEALTH_STEAL=N/A HEALTH_WAIT=N/A HEALTH_DISK=N/A HEALTH_FAILED=N/A HEALTH_OOM=N/A
+ALERTS=()
+collect_health_sample() {
+    local a b da db dev
+    a=$(awk 'NR==1 {for(i=2;i<=9;i++) t+=$i; print t,$6,$9}' /proc/stat)
+    dev=$(findmnt -n -o MAJ:MIN / 2>/dev/null)
+    da=$(awk -v d="$dev" '$1":"$2==d {print $4+$8,$7+$11}' /proc/diskstats)
+    sleep 0.2
+    b=$(awk 'NR==1 {for(i=2;i<=9;i++) t+=$i; print t,$6,$9}' /proc/stat)
+    db=$(awk -v d="$dev" '$1":"$2==d {print $4+$8,$7+$11}' /proc/diskstats)
+    read -r HEALTH_STEAL HEALTH_WAIT < <(LC_ALL=C awk -v a="$a" -v b="$b" 'BEGIN {split(a,x);split(b,y); d=y[1]-x[1]; if(d>0 && y[2]>=x[2] && y[3]>=x[3]) printf "%.1f %.1f\n",100*(y[3]-x[3])/d,100*(y[2]-x[2])/d; else print "N/A N/A"}')
+    HEALTH_DISK=$(LC_ALL=C awk -v a="$da" -v b="$db" 'BEGIN {split(a,x);split(b,y); if(a!="" && b!="" && y[1]>x[1] && y[2]>=x[2]) printf "%.1f",(y[2]-x[2])/(y[1]-x[1]); else print "N/A"}')
+}
+health_counts() {
+    local out
+    if out=$(timeout 2s systemctl --failed --no-legend --plain --no-pager 2>/dev/null); then HEALTH_FAILED=$(awk 'NF {n++} END {print n+0}' <<< "$out"); fi
+    if out=$(timeout 2s journalctl -k -b -q --no-pager -o cat 2>/dev/null) && (( EUID == 0 )); then HEALTH_OOM=$(awk '/Out of memory: Killed process|Memory cgroup out of memory: Killed process/ {n++} END {print n+0}' <<< "$out"); fi
+    printf '%s %s\n' "$HEALTH_FAILED" "$HEALTH_OOM"
+}
+health_row() {
+    local label="$1" val="$2" suffix="$3" threshold="$4" color="$COLOR_GREEN"
+    if [[ "$val" == N/A ]]; then color="$COLOR_MUTED"; suffix=""; elif LC_ALL=C awk -v v="$val" -v t="$threshold" 'BEGIN {exit !(v>=t)}'; then color="$COLOR_YELLOW"; fi
+    printf '%b%-22s%b%s%s%b\n' "$COLOR_LABEL" "$label" "$color" "$val" "$suffix" "$RESET"
+}
+show_health() {
+    [[ ${SHOW_HEALTH:-true} == true || ${SHOW_ATTENTION:-true} == true ]] || return 0
+    collect_health_sample
+    read -r HEALTH_FAILED HEALTH_OOM <<< "$(cached_value health-counts 60 health_counts)"
+    [[ ${SHOW_HEALTH:-true} == true ]] || return 0
+    printf '\n%b• Server Health%b\n' "$COLOR_TITLE" "$RESET"
+    health_row 'CPU steal:' "$HEALTH_STEAL" '%' 10
+    health_row 'I/O wait:' "$HEALTH_WAIT" '%' 10
+    health_row 'Disk latency:' "$HEALTH_DISK" ' ms' 20
+    printf '%b%-22s%b%s / %s%b\n' "$COLOR_LABEL" 'Failed / OOM:' "$COLOR_VALUE" "${HEALTH_FAILED:-N/A}" "${HEALTH_OOM:-N/A}" "$RESET"
+}
+probe_connectivity() {
+    local v4 v6 dns p1 p2 p3
+    (timeout 3s curl --noproxy '*' -4 -fsS --connect-timeout 2 --max-time 3 https://1.1.1.1/cdn-cgi/trace >/dev/null 2>&1) & p1=$!
+    (timeout 3s curl --noproxy '*' -6 -fsS --connect-timeout 2 --max-time 3 'https://[2606:4700:4700::1111]/cdn-cgi/trace' >/dev/null 2>&1) & p2=$!
+    (timeout 3s getent ahosts example.com >/dev/null 2>&1) & p3=$!
+    wait "$p1" && v4=ok || v4=unknown
+    wait "$p2" && v6=ok || v6=unknown
+    wait "$p3" && dns=ok || dns=unknown
+    printf '%s %s %s\n' "$v4" "$v6" "$dns"
+}
+status_dot() {
+    local color="$COLOR_YELLOW"
+    [[ "$2" == ok ]] && color="$COLOR_GREEN"
+    printf '%b●%b %b%s%b' "$color" "$RESET" "$COLOR_VALUE" "$1" "$RESET"
+}
+show_connectivity() {
+    [[ ${SHOW_CONNECTIVITY:-true} == true ]] || return 0
+    local v4 v6 dns warp="" psiphon="" iface state
+    read -r v4 v6 dns <<< "$(cached_value connectivity-v1 300 probe_connectivity)"
+    printf '\n%b• Connectivity%b\n%b%-22s%b' "$COLOR_TITLE" "$RESET" "$COLOR_LABEL" 'Internet:' "$RESET"
+    status_dot IPv4 "$v4"; printf '  '; status_dot IPv6 "$v6"; printf '  '; status_dot DNS "$dns"; printf '\n'
+    while read -r iface; do
+        [[ "$iface" == warp || "$iface" == warp-* || "$iface" == CloudflareWARP ]] || continue
+        warp=unknown
+        if ip link show dev "$iface" 2>/dev/null | grep -Eq '<([^>]*,)?UP(,|>)'; then warp=ok; break; fi
+    done < <(ip -o link show 2>/dev/null | awk -F ': ' '{print $2}' | cut -d@ -f1)
+    if [[ -x "$DOCKER" ]]; then
+        state=$(timeout 2s "$DOCKER" ps -a --format '{{.Names}} {{.State}}' 2>/dev/null | awk 'tolower($1) ~ /psiphon/ {found=1;if($2=="running") running=1} END {if(running) print "ok";else if(found) print "unknown"}')
+        psiphon="$state"
+    fi
+    if [[ -n "$warp$psiphon" ]]; then
+        printf '%b%-22s%b' "$COLOR_LABEL" 'Tunnels (local):' "$RESET"
+        [[ -z "$warp" ]] || status_dot WARP "$warp"
+        [[ -z "$warp" || -z "$psiphon" ]] || printf '  '
+        [[ -z "$psiphon" ]] || status_dot Psiphon "$psiphon"
+        printf '\n'
+    fi
+}
+show_attention() {
+    [[ ${SHOW_ATTENTION:-true} == true ]] || return 0
+    local disk msg
+    [[ -e /run/reboot-required || ${KERNEL_REBOOT:-false} == true ]] && ALERTS+=("Kernel/system reboot required")
+    disk=$(df -P / 2>/dev/null | awk 'NR==2 {gsub(/%/,"",$5);print $5}')
+    [[ "$disk" =~ ^[0-9]+$ ]] && (( disk >= 80 )) && ALERTS+=("High disk usage ($disk%)")
+    if [[ "$HEALTH_STEAL" != N/A ]] && LC_ALL=C awk -v v="$HEALTH_STEAL" 'BEGIN {exit !(v>=10)}'; then ALERTS+=("High CPU steal ($HEALTH_STEAL%)"); fi
+    [[ "$HEALTH_FAILED" =~ ^[0-9]+$ ]] && (( HEALTH_FAILED > 0 )) && ALERTS+=("Failed services ($HEALTH_FAILED)")
+    [[ "$HEALTH_OOM" =~ ^[0-9]+$ ]] && (( HEALTH_OOM > 0 )) && ALERTS+=("OOM kills this boot ($HEALTH_OOM)")
+    (( ${#ALERTS[@]} )) || return 0
+    printf '\n%b• Attention Required%b\n' "$COLOR_TITLE" "$RESET"
+    for msg in "${ALERTS[@]}"; do printf '%b● %s%b\n' "$COLOR_YELLOW" "$msg" "$RESET"; done
+}
+
 main() {
     show_logo
     show_session_info
     show_system_info
     show_network_details
+    show_connectivity
     show_cpu_info
     show_memory_info
+    show_health
     show_firewall_info
     show_docker_info
     show_security_info
     show_services_info
     show_updates_info
+    show_attention
     echo
 }
 
@@ -1405,7 +1499,7 @@ uninstall_custom_motd() {
 
 check_setting() {
     local setting="\$1"
-    if [[ "\$setting" == SHOW_KERNEL_UPDATES ]] && ! grep -q '^SHOW_KERNEL_UPDATES=' "\$CONFIG"; then
+    if [[ "\$setting" =~ ^(SHOW_KERNEL_UPDATES|SHOW_HEALTH|SHOW_CONNECTIVITY|SHOW_ATTENTION)$ ]] && ! grep -q "^\${setting}=" "\$CONFIG"; then
         echo ON; return
     fi
     if /bin/grep -q "\${setting}=true" "\${CONFIG}" 2>/dev/null; then
@@ -1573,7 +1667,7 @@ configure_motd_display() {
     fi
     
     CHOICES=\$("\${WHIPTAIL}" --title "\${MS_DISPLAY_TITLE}" --checklist \
-    "\${MS_DISPLAY_PROMPT}" 24 80 13 \
+    "\${MS_DISPLAY_PROMPT}" 24 80 16 \
     "SHOW_LOGO"               "\${MS_DISPLAY_LOGO}"          "\$(check_setting 'SHOW_LOGO')" \
     "SHOW_HOSTING"            "Хостер / Hosting"           "\$(check_setting 'SHOW_HOSTING')" \
     "SHOW_CPU"                "\${MS_DISPLAY_CPU}"           "\$(check_setting 'SHOW_CPU')" \
@@ -1586,6 +1680,9 @@ configure_motd_display() {
     "SHOW_DOCKER_RUNNING_LIST" "\${MS_DISPLAY_DOCKER_LIST}"  "\$(check_setting 'SHOW_DOCKER_RUNNING_LIST')" \
     "SHOW_SECURITY"           "\${MS_DISPLAY_SECURITY}"      "\$(check_setting 'SHOW_SECURITY')" \
     "SHOW_KERNEL_UPDATES"     "\${MS_DISPLAY_KERNEL}"        "\$(check_setting 'SHOW_KERNEL_UPDATES')" \
+    "SHOW_HEALTH" "Состояние / Health" "\$(check_setting 'SHOW_HEALTH')" \
+    "SHOW_CONNECTIVITY" "Связь / Connectivity" "\$(check_setting 'SHOW_CONNECTIVITY')" \
+    "SHOW_ATTENTION" "Предупреждения / Alerts" "\$(check_setting 'SHOW_ATTENTION')" \
     "SHOW_UPDATES"            "\${MS_DISPLAY_UPDATES}"       "\$(check_setting 'SHOW_UPDATES')" \
     3>&1 1>&2 2>&3)
     
@@ -1594,7 +1691,7 @@ configure_motd_display() {
             "SHOW_LOGO" "SHOW_HOSTING" "SHOW_CPU" "SHOW_MEM" "SHOW_NET"
             "SHOW_FIREWALL" "SHOW_FIREWALL_RULES"
             "SHOW_DOCKER" "SHOW_DOCKER_STATUS" "SHOW_DOCKER_RUNNING_LIST"
-            "SHOW_SECURITY" "SHOW_UPDATES" "SHOW_KERNEL_UPDATES"
+            "SHOW_SECURITY" "SHOW_UPDATES" "SHOW_KERNEL_UPDATES" "SHOW_HEALTH" "SHOW_CONNECTIVITY" "SHOW_ATTENTION"
         )
         
         for var in "\${VARIABLES[@]}"; do
