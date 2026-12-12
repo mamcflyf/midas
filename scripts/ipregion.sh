@@ -2565,9 +2565,13 @@ print_combined_legend() {
         pct=$(((n*100+total/2)/total))
         printf '%s  ' "$(color TABLE_VALUE "$(printf '%-*s' "${widths[i]}" "$pct%")")"
       else
-        cell='-'
-        (( total == 0 )) && cell='N/A'
-        printf '%s  ' "$(color NULL "$(printf '%-*s' "${widths[i]}" "$cell")")"
+        # Pad the em dash by its terminal width (one cell), not UTF-8 bytes.
+        if (( total == 0 )); then
+          cell='N/A'
+          printf '%s  ' "$(color NULL "$(printf '%-*s' "${widths[i]}" "$cell")")"
+        else
+          printf '%s%*s  ' "$(color NULL '—')" "$((widths[i]-1))" ''
+        fi
       fi
     done
     printf '\n'
