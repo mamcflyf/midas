@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-readonly MOTD_VERSION="1.2.6"
+readonly MOTD_VERSION="1.2.7"
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly CONFIG_FILE="/etc/dist-motd.conf"
 readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
@@ -742,9 +742,8 @@ show_cpu_info() {
         if [[ -n "$cpu_cores" ]]; then
             printf " ${COLOR_MUTED}(%s)${RESET}" "$cpu_cores"
         fi
-        printf '\n'
         vcpu=$(nproc 2>/dev/null || true)
-        printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "vCPU:" "${vcpu:-N/A}"
+        printf " ${COLOR_MUTED}|${RESET} ${COLOR_VALUE}%s vCPU${RESET}\n" "${vcpu:-N/A}"
         
         local cpu_idle cpu_usage
         cpu_usage=$(LC_ALL=C awk 'NR==1 {for(i=2;i<=9;i++) t+=$i; print t, $5+$6}' /proc/stat 2>/dev/null)
