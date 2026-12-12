@@ -8,6 +8,7 @@ SPOTIFY_API_KEY="142b583129b2df829de3656f9eb484e6"
 SPOTIFY_CLIENT_ID="9a8d2f0ce77a4e248bb71fefcb557637"
 
 VERBOSE=false
+SHOW_IP=false
 JSON_OUTPUT=false
 GROUPS_TO_SHOW="all"
 CURL_TIMEOUT=6
@@ -537,14 +538,14 @@ log() {
       *) color_code=RESET ;;
     esac
 
-    printf "[%s] [%s]: %s\n" "$timestamp" "$(color $color_code "$log_level")" "$message" >&2
+    printf "[%s] [%s]: %s\n" "$timestamp" "$(color $color_code "$log_level")" "$(mask_text "$message")" >&2
   fi
 }
 
 error_exit() {
   local message="$1"
   local exit_code="${2:-1}"
-  printf "%s %s\n" "$(color ERROR '[ERROR]')" "$(color TABLE_HEADER "$message")" >&2
+  printf "%s %s\n" "$(color ERROR '[ERROR]')" "$(color TABLE_HEADER "$(mask_text "$message")")" >&2
   display_help
   exit "$exit_code"
 }
@@ -558,6 +559,7 @@ IPRegion — determines your IP geolocation using various GeoIP services and pop
 
 Options:
   --source IP         Bind to a specific local IPv4 address
+  --show-ip           Show full IP addresses (masked by default)
   --single            Check only the default route
   --threads N         Parallel checks (default: 8)
   -h, --help           Show this help message and exit
@@ -738,18 +740,15 @@ print_value_or_colored() {
   color "$color_name" "$value"
 }
 
-mask_ipv4() {
-  local ip="$1"
-  echo "${ip%.*.*}.*.*"
+# Redact only presentation, never network arguments.
+mask_text() {
+  if [[ $SHOW_IP == true ]]; then printf '%s' "$1"; return; fi
+  printf '%s' "$1" | sed -E 's/([0-9]{1,3}\.[0-9]{1,3})\.[0-9]{1,3}\.[0-9]{1,3}/\1.*.*/g; s/([[:xdigit:]]{1,4}):([[:xdigit:]]{1,4}):[[:xdigit:]:]+/\1:\2:*:*:*:*:*:*/g; s/(::)[[:xdigit:]:]+/\1*/g'
 }
 
-mask_ipv6() {
-  local ip="$1"
-  echo "$ip" | awk -F: '{
-    for(i=1;i<=NF;i++) if($i=="") $i="0";
-    while(NF<8) for(i=1;i<=8;i++) if($i=="0"){NF++; break;}
-    printf "%s:%s:%s::\n", $1, $2, $3
-  }'
+mask_json() {
+  if [[ $SHOW_IP == true ]]; then jq .; return; fi
+  jq 'walk(if type == "string" then gsub("(?<prefix>[0-9]{1,3}\\.[0-9]{1,3})\\.[0-9]{1,3}\\.[0-9]{1,3}"; "\(.prefix).*.*") | gsub("(?<prefix>[a-fA-F0-9]{1,4}:[a-fA-F0-9]{1,4}):[a-fA-F0-9:]+"; "\(.prefix):*:*:*:*:*:*") | gsub("::[a-fA-F0-9:]+"; "::*") else . end)'
 }
 
 parse_arguments() {
@@ -758,6 +757,7 @@ parse_arguments() {
       --source)
         [[ -n "$2" ]] || error_exit "Missing source IP"
         SOURCE_IP="$2"; shift 2 ;;
+      --show-ip) SHOW_IP=true; shift ;;
       --single) SINGLE=true; shift ;;
       --threads)
         [[ "$2" =~ ^([1-9]|[12][0-9]|3[0-2])$ ]] || error_exit "Threads must be 1-32"
@@ -1005,7 +1005,7 @@ spinner_stop() {
 # Keep network errors away from the interactive spinner.
 request_curl() {
   if [[ "$VERBOSE" == true ]]; then
-    command curl --noproxy "" "$@" --show-error
+    command curl --noproxy "" "$@" --show-error 2> >(while IFS= read -r line; do printf '%s\n' "$(mask_text "$line")" >&2; done)
   else
     command curl --noproxy "" "$@" --no-show-error 2>/dev/null
   fi
@@ -1015,7 +1015,7 @@ timed_curl() {
   local duration="$1"
   shift
   if [[ "$VERBOSE" == true ]]; then
-    timeout "$duration" curl --noproxy "" "$@" --show-error
+    timeout "$duration" curl --noproxy "" "$@" --show-error 2> >(while IFS= read -r line; do printf '%s\n' "$(mask_text "$line")" >&2; done)
   else
     timeout "$duration" curl --noproxy "" "$@" --no-show-error 2>/dev/null
   fi
@@ -1568,11 +1568,11 @@ print_header() {
 
 
   if [[ -n "$EXTERNAL_IPV4" ]]; then
-    printf "%s: %s\n" "$(color HEADER 'IPv4')" "$(bold "$ipv4")"
+    printf "%s: %s\n" "$(color HEADER 'IPv4')" "$(bold "$(mask_text "$ipv4")")"
   fi
 
   if [[ -n "$EXTERNAL_IPV6" ]]; then
-    printf "%s: %s\n" "$(color HEADER 'IPv6')" "$(bold "$ipv6")"
+    printf "%s: %s\n" "$(color HEADER 'IPv6')" "$(bold "$(mask_text "$ipv6")")"
   fi
 
   printf "%s: %s\n\n" "$(color HEADER 'ASN')" "$(bold "AS$asn $asn_name")"
@@ -1686,7 +1686,7 @@ print_results() {
   finalize_json
 
   if [[ "$JSON_OUTPUT" == true ]]; then
-    echo "$RESULT_JSON" | jq
+    echo "$RESULT_JSON" | mask_json
     return
   fi
 
@@ -2401,7 +2401,7 @@ main() {
 
   get_external_ip
   if [[ -n "$SOURCE_IP" && -z "$EXTERNAL_IPV4" ]]; then
-    printf "No external IPv4 for source %s\n" "$SOURCE_IP" >&2
+    printf "No external IPv4 for source %s\n" "$(mask_text "$SOURCE_IP")" >&2
     return 1
   fi
   get_asn
@@ -2521,7 +2521,7 @@ print_combined() {
   local -a labels values groups
   mapfile -t labels < <(jq -r '.[].label' <<< "$data")
   while IFS=$'\t' read -r label ip source asn org; do
-    printf '%s: %s\n' "$(color HEADER "$label")" "$(bold "$ip")"
+    printf '%s: %s\n' "$(color HEADER "$label")" "$(bold "$(mask_text "$ip")")"
   done < <(jq -r '.[] | [.label, (.ipv4 // .ipv6 // "N/A"), (.source // ""), .asn, .organization] | @tsv' <<< "$data")
   case "$GROUPS_TO_SHOW" in custom|gaming) groups=("$GROUPS_TO_SHOW");; primary|cdn) groups=("$GROUPS_TO_SHOW");; *) groups=(custom gaming primary);; esac
   for group in "${groups[@]}"; do
@@ -2562,7 +2562,7 @@ collect_with_progress() (
     if [[ $label == WARP || $label == Psiphon ]]; then
       spinner_start "$label" >&2
     else
-      spinner_start "$label${addr:+ $addr}" >&2
+      spinner_start "$label${addr:+ $(mask_text "$addr")}" >&2
     fi
     collect_column "$label" "$addr" "$family"
     rc=$?
@@ -2606,7 +2606,7 @@ entrypoint() {
     outputs+=("$result")
   fi
   data=$(printf '%s\n' "${outputs[@]}" | jq -s '.') || return 1
-  if [[ $JSON_OUTPUT == true ]]; then jq '{sources:.}' <<< "$data"; else clear_interactive_screen; print_combined "$data"; fi
+  if [[ $JSON_OUTPUT == true ]]; then jq '{sources:.}' <<< "$data" | mask_json; else clear_interactive_screen; print_combined "$data"; fi
 }
 trap '[[ -z "$SPINNER_SERVICE_FILE" ]] || rm -f "$SPINNER_SERVICE_FILE"' EXIT
 entrypoint "$@"
