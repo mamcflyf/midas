@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-readonly MOTD_VERSION="1.2.18"
+readonly MOTD_VERSION="1.2.19"
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly CONFIG_FILE="/etc/dist-motd.conf"
 readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
@@ -317,6 +317,7 @@ if [[ "${_THEME}" == "light" ]]; then
     COLOR_LABEL="\e[38;2;0;90;170m"
     COLOR_VALUE="\e[38;2;30;35;45m"
     COLOR_BAR_EMPTY="\e[38;2;190;195;205m"
+    COLOR_SEPARATOR="\e[38;2;150;158;173m"
     COLOR_MUTED="\e[38;2;95;105;120m"
     COLOR_GREEN="\e[38;2;0;125;65m"
     COLOR_RED="\e[38;2;185;25;40m"
@@ -328,6 +329,7 @@ else
     COLOR_LABEL="\e[38;2;51;153;255m"
     COLOR_VALUE="\e[38;2;245;245;245m"
     COLOR_BAR_EMPTY="\e[38;2;52;57;71m"
+    COLOR_SEPARATOR="\e[38;2;80;88;107m"
     COLOR_MUTED="\e[38;2;160;168;184m"
     COLOR_GREEN="\e[38;2;80;232;144m"
     COLOR_RED="\e[38;2;255;98;98m"
@@ -335,7 +337,7 @@ else
     BOLD="\e[1m"
     RESET="\e[0m"
 fi
-readonly COLOR_BAR_EMPTY COLOR_MUTED COLOR_TITLE COLOR_LABEL COLOR_VALUE COLOR_GREEN COLOR_RED COLOR_YELLOW BOLD RESET
+readonly COLOR_SEPARATOR COLOR_BAR_EMPTY COLOR_MUTED COLOR_TITLE COLOR_LABEL COLOR_VALUE COLOR_GREEN COLOR_RED COLOR_YELLOW BOLD RESET
 
 readonly TOILET="/usr/bin/toilet"
 readonly LAST="/usr/bin/last"
@@ -447,15 +449,15 @@ format_uptime() {
 show_logo() {
     if [[ "${SHOW_LOGO}" = "true" ]]; then
         echo -e "${COLOR_TITLE}Message Of The Day by MIDAS MOTD (v${MOTD_VERSION})${RESET}"
-        local width=60 cols line="" i
+        local width=76 cols line="" i
         if [[ -t 1 ]]; then
-            cols=$(tput cols 2>/dev/null) || cols=60
+            cols=$(tput cols 2>/dev/null) || cols=76
             if [[ "$cols" =~ ^[0-9]+$ ]] && (( cols > 0 && cols < width )); then
                 width=$cols
             fi
         fi
         for ((i=0; i<width; i++)); do line+="─"; done
-        printf '%b%s%b\n' "${COLOR_BAR_EMPTY}" "$line" "${RESET}"
+        printf '%b%s%b\n\n' "${COLOR_SEPARATOR}" "$line" "${RESET}"
     fi
 }
 
