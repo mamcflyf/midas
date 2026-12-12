@@ -1505,12 +1505,12 @@ print_table_group() {
     [[ "$IPV6_ONLY" != true && -n "$EXTERNAL_IPV4" ]] && show_ipv4=1
     [[ "$IPV4_ONLY" != true && -n "$EXTERNAL_IPV6" ]] && show_ipv6=1
 	
-	if [[ "$group_title" != "GeoIP services" ]]; then
+	if [[ "$group_title" != "GeoIP Services" ]]; then
 		#printf "%s\n\n" "$(color HEADER "$group_title")"
 		printf "%-${col_width}s" "$(color TABLE_HEADER 'Service')"
 	fi
 
-    if [[ "$group_title" != "GeoIP services" ]]; then
+    if [[ "$group_title" != "GeoIP Services" ]]; then
         [[ $show_ipv4 -eq 1 ]] && printf "%s%s" "$separator" "$(color TABLE_HEADER 'IPv4')"
         [[ $show_ipv6 -eq 1 ]] && printf "%s%s" "$separator" "$(color TABLE_HEADER 'IPv6')"
     fi
@@ -1675,21 +1675,21 @@ print_results() {
 
   case "$GROUPS_TO_SHOW" in
     primary)
-      print_table_group "primary" "GeoIP services"
+      print_table_group "primary" "GeoIP Services"
       ;;
     gaming)
       print_table_group "gaming" "Game Services"
       ;;
     custom)
-      print_table_group "custom" "Popular services"
+      print_table_group "custom" "Popular Services"
       ;;
     cdn)
       print_table_group "cdn" "CDN services"
       ;;
     *)
-      print_table_group "custom" "Popular services"
+      print_table_group "custom" "Popular Services"
       print_table_group "gaming" "Game Services"
-      print_table_group "primary" "GeoIP services"
+      print_table_group "primary" "GeoIP Services"
 	  print_legend
 	  #printf "\n\n-----CDN-----\n"
       #print_table_group "cdn" "CDN services"
@@ -2402,22 +2402,22 @@ print_combined_legend() {
   local data="$1" code country val label i
   local -a labels cells
   mapfile -t labels < <(jq -r '.[].label' <<< "$data")
-  printf '\n%s\n\n' "$(color HEADER 'Legend')"
-  printf '%s  %s' "$(color TABLE_HEADER "$(printf '%-6s' Code)")" "$(color TABLE_HEADER "$(printf '%-32s' Country)")"
+  printf '\n%s\n' "$(color HEADER 'Legend')"
+  printf '%s  %s' "$(color TABLE_HEADER "$(printf '%-6s' Code)")" "$(color TABLE_HEADER "$(printf '%-21s' Country)")"
   for label in "${labels[@]}"; do
-    printf '  %s' "$(color TABLE_HEADER "% $label")"
+    printf '%s  ' "$(color TABLE_HEADER "% $label")"
   done
   printf '\n'
   while IFS='|' read -r -a cells; do
     code=${cells[0]}
     [[ -n "$code" ]] || continue
     country=${COUNTRY_NAMES[$code]:-Unknown}
-    printf '%s  %-32s' "$(color SERVICE "$(printf '%-6s' "$code")")" "$country"
+    printf '%s  %-21s' "$(color SERVICE "$(printf '%-6s' "$code")")" "$country"
     for ((i=0;i<${#labels[@]};i++)); do
       if (( i == ${#labels[@]} - 1 )); then
-        printf '  %s' "${cells[i+1]:-}"
+        printf '%s' "${cells[i+1]:-}"
       else
-        printf '  %-*s' "$(( ${#labels[i]} + 2 ))" "${cells[i+1]:-}"
+        printf '%-*s  ' "$(( ${#labels[i]} + 2 ))" "${cells[i+1]:-}"
       fi
     done
     printf '\n'
@@ -2431,7 +2431,7 @@ print_combined_legend() {
 }
 
 print_combined() {
-  local data="$1" group title line i val
+  local data="$1" group title line i val service padded first=1
   local -a labels values groups
   mapfile -t labels < <(jq -r '.[].label' <<< "$data")
   while IFS=$'\t' read -r label ip source asn org; do
@@ -2439,16 +2439,25 @@ print_combined() {
   done < <(jq -r '.[] | [.label, (.ipv4 // .ipv6 // "N/A"), (.source // ""), .asn, .organization] | @tsv' <<< "$data")
   case "$GROUPS_TO_SHOW" in custom|gaming) groups=("$GROUPS_TO_SHOW");; primary|cdn) groups=("$GROUPS_TO_SHOW");; *) groups=(custom gaming primary);; esac
   for group in "${groups[@]}"; do
-    case $group in custom) title='Popular services';; gaming) title='Game Services';; primary) title='GeoIP services';; cdn) title='CDN services';; esac
+    case $group in custom) title='Popular Services';; gaming) title='Game Services';; primary) title='GeoIP Services';; cdn) title='CDN services';; esac
     printf '\n%s\n' "$(color HEADER "$title")"
-    printf '%s' "$(color TABLE_HEADER "$(printf '%-29s' Service)")"
-    for label in "${labels[@]}"; do printf '%s  ' "$(color TABLE_HEADER "$label")"; done
-    printf '\n'
+    if (( first )); then
+      printf '%s' "$(color TABLE_HEADER "$(printf '%-29s' Service)")"
+      for label in "${labels[@]}"; do printf '%s  ' "$(color TABLE_HEADER "$label")"; done
+      printf '\n'
+      first=0
+    fi
     while IFS= read -r line; do
-      printf '%s' "$(color SERVICE "$(printf '%-29s' "$(jq -r '.[0]' <<< "$line")")")"
+      service=$(jq -r '.[0]' <<< "$line")
+      printf '%s' "$(color SERVICE "$(printf '%-29s' "$service")")"
       for ((i=1;i<=${#labels[@]};i++)); do
         val=$(jq -r --argjson i "$i" '.[$i]' <<< "$line")
-        printf '%s  ' "$(format_value "$(printf '%-*s' "${#labels[i-1]}" "$val")" "$(printf '%-*s' "${#labels[i-1]}" 'N/A')")"
+        padded=$(printf '%-*s' "${#labels[i-1]}" "$val")
+        if [[ $val == No && $service != "Google Search Captcha" ]]; then
+          printf '%s  ' "$(color ERROR "$padded")"
+        else
+          printf '%s  ' "$(format_value "$padded" "$(printf '%-*s' "${#labels[i-1]}" 'N/A')")"
+        fi
       done
       printf '\n'
     done < <(jq -c --arg g "$group" '. as $cols | ([.[] | .results[$g][]?.service] | reduce .[] as $s ([]; if index($s) then . else .+[$s] end))[] as $s | [$s, ($cols[] | ([.results[$g][]? | select(.service==$s) | (.ipv4 // .ipv6 // "N/A")][0] // "N/A") | if .=="null" or .=="" then "N/A" else . end)]' <<< "$data")
