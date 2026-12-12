@@ -394,7 +394,6 @@ CUSTOM_SERVICES_ORDER=(
   "YOUTUBE"
   "YOUTUBE_PREMIUM"
   "YOUTUBE_MUSIC"
-  "TWITCH"
   "CHATGPT"
   "NETFLIX"
   "SPOTIFY"
@@ -404,15 +403,6 @@ CUSTOM_SERVICES_ORDER=(
   "REDDIT_GUEST_ACCESS"
   "AMAZON_PRIME"
   "APPLE"
-  "STEAM"
-  "BLIZZARD"
-  "EPIC"
-  "RIOT"
-  "EA"
-  "UBISOFT"
-  "XBOX"
-  "DISCORD"
-  "PLAYSTATION"
   "TIKTOK"
   "OOKLA_SPEEDTEST"
   "JETBRAINS"
@@ -466,7 +456,7 @@ CDN_SERVICES_ORDER=(
 declare -A SERVICE_GROUPS=(
   [primary]="${PRIMARY_SERVICES_ORDER[*]}"
   [custom]="${CUSTOM_SERVICES_ORDER[*]}"
-  [gaming]="STEAM BLIZZARD EPIC RIOT EA UBISOFT XBOX PLAYSTATION DISCORD"
+  [gaming]="STEAM BLIZZARD EPIC RIOT EA UBISOFT XBOX PLAYSTATION DISCORD TWITCH"
   [cdn]="${CDN_SERVICES_ORDER[*]}"
 )
 
@@ -1454,6 +1444,7 @@ finalize_json() {
       --rawfile d <(printf "%s" "$t_cdn") \
       --arg ipv4 "$EXTERNAL_IPV4" \
       --arg ipv6 "$EXTERNAL_IPV6" \
+      --argjson games "$(printf '%s\n' "${CUSTOM_SERVICES[STEAM]}" "${CUSTOM_SERVICES[BLIZZARD]}" "${CUSTOM_SERVICES[EPIC]}" "${CUSTOM_SERVICES[RIOT]}" "${CUSTOM_SERVICES[EA]}" "${CUSTOM_SERVICES[UBISOFT]}" "${CUSTOM_SERVICES[XBOX]}" "${CUSTOM_SERVICES[PLAYSTATION]}" "${CUSTOM_SERVICES[DISCORD]}" "${CUSTOM_SERVICES[TWITCH]}" | jq -R . | jq -s .)" \
       --arg version "1" '
         def lines_to_array($raw):
           if ($raw | length) == 0 then [] else
@@ -1475,7 +1466,8 @@ finalize_json() {
           ipv6: ($ipv6 | select(length > 0) // null),
           results: {
             primary: lines_to_array($p),
-            custom:  lines_to_array($c),
+            custom:  (lines_to_array($c) | map(select(.service as $s | ($games | index($s)) == null))),
+            gaming:  (lines_to_array($c) | map(select(.service as $s | ($games | index($s)) != null))),
             cdn:     lines_to_array($d)
           }
         }
@@ -1586,10 +1578,10 @@ print_legend() {
 
     {
       ipv4: counts(
-        (.results.primary[].ipv4?, .results.custom[].ipv4?)
+        (.results.primary[].ipv4?, .results.custom[].ipv4?, .results.gaming[].ipv4?)
       ),
       ipv6: counts(
-        (.results.primary[].ipv6?, .results.custom[].ipv6?)
+        (.results.primary[].ipv6?, .results.custom[].ipv6?, .results.gaming[].ipv6?)
       )
     }
   ' <<<"$RESULT_JSON")
@@ -1685,7 +1677,10 @@ print_results() {
     primary)
       print_table_group "primary" "GeoIP services"
       ;;
-    custom|gaming)
+    gaming)
+      print_table_group "gaming" "Game Services"
+      ;;
+    custom)
       print_table_group "custom" "Popular services"
       ;;
     cdn)
@@ -1693,6 +1688,7 @@ print_results() {
       ;;
     *)
       print_table_group "custom" "Popular services"
+      print_table_group "gaming" "Game Services"
       print_table_group "primary" "GeoIP services"
 	  print_legend
 	  #printf "\n\n-----CDN-----\n"
@@ -2142,13 +2138,26 @@ lookup_apple() {
 # Reachability is not geolocation. Never infer a country from a locale URL.
 service_reachability() {
   local version="$1" url="$2" code
-  local -a args=(-s -o /dev/null -w '%{http_code}' --max-time "$CURL_TIMEOUT" -"$version")
+  local -a args=(-s -L --max-redirs 8 --proto-redir '=https' -o /dev/null -w '%{http_code}' --connect-timeout "$CURL_TIMEOUT" --max-time "$CURL_TIMEOUT" -"$version" -A "$USER_AGENT")
   [[ -n "$INTERFACE_NAME" ]] && args+=(--interface "$INTERFACE_NAME")
   [[ -n "$PROXY_ADDR" ]] && args+=(--proxy "socks5://$PROXY_ADDR")
-  code=$(curl "${args[@]}" "$url") || { echo N/A; return; }
-  case "$code" in 2*|3*) echo "HTTP $code";; *) echo "HTTP $code";; esac
+  code=$(curl "${args[@]}" $SELECTED_DOH_URL "$url") || { echo 'N/A'; return; }
+  case "$code" in
+    2??) echo 'Available';;
+    401) echo 'Auth required';;
+    403) echo 'Forbidden (403)';;
+    429) echo 'Rate limited';;
+    3??) echo "Redirect ($code)";;
+    4??|5??) echo "Error ($code)";;
+    *) echo 'N/A';;
+  esac
 }
-lookup_epic() { service_reachability "$1" https://store.epicgames.com/; }
+lookup_epic() {
+  local version="$1" response country
+  response=$(make_request GET 'https://www.epicgames.com/id/api/location' --ip-version "$version" --user-agent "$USER_AGENT")
+  country=$(jq -er '.country | strings | ascii_upcase | select(test("^[A-Z]{2}$"))' <<<"$response" 2>/dev/null) || country=""
+  if [[ -n "$country" ]]; then printf '%s\n' "$country"; else service_reachability "$version" https://store.epicgames.com/; fi
+}
 lookup_riot() { service_reachability "$1" https://www.riotgames.com/; }
 lookup_ea() { service_reachability "$1" https://www.ea.com/; }
 lookup_ubisoft() { service_reachability "$1" https://www.ubisoft.com/; }
@@ -2340,6 +2349,7 @@ main() {
       ;;
     *)
 	  run_service_group "custom"
+      run_service_group "gaming"
       run_service_group "primary"
       run_service_group "cdn"
       ;;
@@ -2391,7 +2401,7 @@ collect_column() (
     get_asn
     case "$GROUPS_TO_SHOW" in
       custom|gaming|primary|cdn) run_service_group "$GROUPS_TO_SHOW" ;;
-      *) run_service_group custom; run_service_group primary; run_service_group cdn ;;
+      *) run_service_group custom; run_service_group gaming; run_service_group primary; run_service_group cdn ;;
     esac
     [[ $GROUPS_TO_SHOW != all ]] || classification=$(ip_classification)
   fi
@@ -2406,18 +2416,18 @@ print_combined() {
   while IFS=$'\t' read -r label ip source asn org; do
     printf '%s: %s\n' "$(color HEADER "$label")" "$(bold "$ip")"
   done < <(jq -r '.[] | [.label, (.ipv4 // .ipv6 // "N/A"), (.source // ""), .asn, .organization] | @tsv' <<< "$data")
-  case "$GROUPS_TO_SHOW" in custom|gaming) groups=(custom);; primary|cdn) groups=("$GROUPS_TO_SHOW");; *) groups=(custom primary);; esac
+  case "$GROUPS_TO_SHOW" in custom|gaming) groups=("$GROUPS_TO_SHOW");; primary|cdn) groups=("$GROUPS_TO_SHOW");; *) groups=(custom gaming primary);; esac
   for group in "${groups[@]}"; do
-    case $group in custom) title='Popular services';; primary) title='GeoIP services';; cdn) title='CDN services';; esac
+    case $group in custom) title='Popular services';; gaming) title='Game Services';; primary) title='GeoIP services';; cdn) title='CDN services';; esac
     printf '\n%s\n' "$(color HEADER "$title")"
     printf '%s' "$(color TABLE_HEADER "$(printf '%-29s' Service)")"
-    for label in "${labels[@]}"; do printf '%s' "$(color TABLE_HEADER "$(printf '%-15s' "$label")")"; done
+    for label in "${labels[@]}"; do printf '%s' "$(color TABLE_HEADER "$(printf '%-19s' "$label")")"; done
     printf '\n'
     while IFS= read -r line; do
       printf '%s' "$(color SERVICE "$(printf '%-29s' "$(jq -r '.[0]' <<< "$line")")")"
       for ((i=1;i<=${#labels[@]};i++)); do
         val=$(jq -r --argjson i "$i" '.[$i]' <<< "$line")
-        printf '%s' "$(format_value "$(printf '%-15s' "$val")" 'N/A            ')"
+        printf '%s' "$(format_value "$(printf '%-19s' "$val")" 'N/A                ')"
       done
       printf '\n'
     done < <(jq -c --arg g "$group" '. as $cols | ([.[] | .results[$g][]?.service] | reduce .[] as $s ([]; if index($s) then . else .+[$s] end))[] as $s | [$s, ($cols[] | ([.results[$g][]? | select(.service==$s) | (.ipv4 // .ipv6 // "N/A")][0] // "N/A") | if .=="null" or .=="" then "N/A" else . end)]' <<< "$data")
@@ -2426,7 +2436,7 @@ print_combined() {
     printf '\n%s\n' "$(color HEADER 'IP Classification (ipapi.is)')"
     jq -r '.[] | .label as $l | "\($l): " + (if .classification == null then "N/A" else (.classification | to_entries | map("\(.key)=\(.value)") | join(" | ")) end)' <<< "$data"
     printf '\n%s\n' "$(color HEADER 'Geolocation Summary')"
-    jq -r '.[] | .label as $l | [.results.primary[], .results.custom[] | (.ipv4 // .ipv6 // "") | select(test("^[A-Z]{2}$"))] as $a | "\($l): " + (if ($a|length)==0 then "N/A" else ($a | group_by(.) | sort_by(-length) | map("\(.[0]) \((length*100/($a|length))|round)%") | join(" | ")) end)' <<< "$data"
+    jq -r '.[] | .label as $l | [.results.primary[], .results.custom[], .results.gaming[] | (.ipv4 // .ipv6 // "") | select(test("^[A-Z]{2}$"))] as $a | "\($l): " + (if ($a|length)==0 then "N/A" else ($a | group_by(.) | sort_by(-length) | map("\(.[0]) \((length*100/($a|length))|round)%") | join(" | ")) end)' <<< "$data"
   fi
 }
 
