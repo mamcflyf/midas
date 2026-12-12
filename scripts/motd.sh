@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-readonly MOTD_VERSION="1.3.2"
+readonly MOTD_VERSION="1.3.3"
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly CONFIG_FILE="/etc/dist-motd.conf"
 readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
@@ -450,6 +450,19 @@ safe_cmd() {
     fi
 }
 
+# Invalidate APT-derived caches when local package metadata changes.
+apt_cache_current() {
+    local file="$1" source
+    for source in /var/lib/dpkg/status /var/lib/apt/lists \
+        /var/lib/apt/periodic/update-success-stamp /var/cache/apt/pkgcache.bin \
+        /var/lib/apt/lists/*_InRelease /var/lib/apt/lists/*_Release \
+        /var/lib/apt/lists/*_Packages*; do
+        [[ -e "$source" ]] || continue
+        if [[ "$source" -nt "$file" ]]; then return 1; fi
+    done
+    return 0
+}
+
 cached_value() {
     local key="$1" ttl="$2" dir=/var/cache/midas-motd-runtime file now stamp value tmp
     shift 2
@@ -461,7 +474,11 @@ cached_value() {
     if [[ -f "$file" && ! -L "$file" ]]; then
         stamp=$(stat -c %Y "$file" 2>/dev/null)
         if [[ "$stamp" =~ ^[0-9]+$ ]] && (( now >= stamp && now-stamp < ttl )); then
-            cat "$file"; return
+            case "$key" in
+                updates|kernel-*)
+                    if apt_cache_current "$file"; then cat "$file"; return; fi ;;
+                *) cat "$file"; return ;;
+            esac
         fi
     fi
     value=$("$@") || return 1
