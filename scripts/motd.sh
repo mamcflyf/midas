@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-readonly MOTD_VERSION="1.2.15"
+readonly MOTD_VERSION="1.2.17"
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly CONFIG_FILE="/etc/dist-motd.conf"
 readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
@@ -447,7 +447,15 @@ format_uptime() {
 show_logo() {
     if [[ "${SHOW_LOGO}" = "true" ]]; then
         echo -e "${COLOR_TITLE}Message Of The Day by MIDAS MOTD (v${MOTD_VERSION})${RESET}"
-        echo -e "${COLOR_TITLE}-----------------------------------------${RESET}"
+        local width=60 cols line="" i
+        if [[ -t 1 ]]; then
+            cols=$(tput cols 2>/dev/null) || cols=60
+            if [[ "$cols" =~ ^[0-9]+$ ]] && (( cols > 0 && cols < width )); then
+                width=$cols
+            fi
+        fi
+        for ((i=0; i<width; i++)); do line+="─"; done
+        printf '%s%s%s\n' "${COLOR_BAR_EMPTY}" "$line" "${RESET}"
     fi
 }
 
