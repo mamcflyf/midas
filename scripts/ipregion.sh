@@ -2141,14 +2141,15 @@ service_reachability() {
   local -a args=(-s -L --max-redirs 8 --proto-redir '=https' -o /dev/null -w '%{http_code}' --connect-timeout "$CURL_TIMEOUT" --max-time "$CURL_TIMEOUT" -"$version" -A "$USER_AGENT")
   [[ -n "$INTERFACE_NAME" ]] && args+=(--interface "$INTERFACE_NAME")
   [[ -n "$PROXY_ADDR" ]] && args+=(--proxy "socks5://$PROXY_ADDR")
-  code=$(curl "${args[@]}" $SELECTED_DOH_URL "$url") || { echo 'N/A'; return; }
+  if ! code=$(curl "${args[@]}" $SELECTED_DOH_URL "$url"); then
+    log "$LOG_INFO" "$url: request failed (HTTP ${code:-000})"
+    echo 'N/A'
+    return
+  fi
+  log "$LOG_INFO" "$url: HTTP $code (IPv$version)"
   case "$code" in
-    2??) echo 'Available';;
-    401) echo 'Auth required';;
-    403) echo 'Forbidden (403)';;
-    429) echo 'Rate limited';;
-    3??) echo "Redirect ($code)";;
-    4??|5??) echo "Error ($code)";;
+    2??) echo 'Yes';;
+    401|403|451) echo 'No';;
     *) echo 'N/A';;
   esac
 }
