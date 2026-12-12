@@ -1569,7 +1569,7 @@ print_legend() {
     def clean:
       tostring
       | gsub("\u001b\\[[0-9;]*m"; "")
-      | select(test("^[A-Z]{2}$"));
+      | select(test("^[A-Z]{2}$") and . != "EU");
 
     def counts(stream):
       [stream | select(. != null) | clean] as $arr
@@ -2159,11 +2159,52 @@ lookup_epic() {
   country=$(jq -er '.country | strings | ascii_upcase | select(test("^[A-Z]{2}$"))' <<<"$response" 2>/dev/null) || country=""
   if [[ -n "$country" ]]; then printf '%s\n' "$country"; else service_reachability "$version" https://store.epicgames.com/; fi
 }
-lookup_riot() { service_reachability "$1" https://www.riotgames.com/; }
-lookup_ea() { service_reachability "$1" https://www.ea.com/; }
-lookup_ubisoft() { service_reachability "$1" https://www.ubisoft.com/; }
-lookup_xbox() { service_reachability "$1" https://www.xbox.com/; }
-lookup_discord() { service_reachability "$1" https://discord.com/api/v10/gateway; }
+lookup_riot() {
+  local headers locale
+  headers=$(service_geo_headers "$1" https://playvalorant.com/) || headers=""
+  locale=$(printf '%s\n' "$headers" | tr -d '\r' | sed -nE 's@^location:[[:space:]]*(https://playvalorant\.com)?/([a-z]{2}-[a-z]{2})(/.*)?$@\2@Ip' | head -n1)
+  if [[ -n "$locale" ]]; then
+    printf '%s\n' "${locale^^}"
+  else
+    service_reachability "$1" https://www.riotgames.com/
+  fi
+}
+# Inspect the initial response, without following locale redirects.
+service_geo_headers() {
+  local version="$1" url="$2"
+  local -a args=(-sS -D - -o /dev/null --connect-timeout "$CURL_TIMEOUT" --max-time "$CURL_TIMEOUT" -"$version" -A "$USER_AGENT")
+  [[ -n "$INTERFACE_NAME" ]] && args+=(--interface "$INTERFACE_NAME")
+  [[ -n "$PROXY_ADDR" ]] && args+=(--proxy "socks5://$PROXY_ADDR")
+  curl "${args[@]}" $SELECTED_DOH_URL "$url"
+}
+lookup_ea() {
+  local headers country
+  headers=$(service_geo_headers "$1" https://www.ea.com/) || headers=""
+  country=$(printf '%s\n' "$headers" | sed -nE 's/^set-cookie:[[:space:]]*EDGESCAPE_COUNTRY=([a-z]{2});.*/\1/Ip' | head -n1)
+  country=${country^^}
+  if [[ -n "$country" && -n ${COUNTRY_NAMES[$country]:-} ]]; then echo "$country"; else service_reachability "$1" https://www.ea.com/; fi
+}
+lookup_ubisoft() {
+  local headers country
+  headers=$(service_geo_headers "$1" https://store.ubisoft.com/) || headers=""
+  country=$(printf '%s\n' "$headers" | tr -d '\r' | sed -nE 's@^location:[[:space:]]*https://store\.ubisoft\.com/([a-z]{2})/.*@\1@Ip' | head -n1)
+  country=${country^^}
+  # Only the observed US and EU storefront mappings are confirmed.
+  case "$country" in US|EU) echo "$country";; *) service_reachability "$1" https://store.ubisoft.com/;; esac
+}
+lookup_xbox() {
+  local headers country
+  headers=$(service_geo_headers "$1" https://www.xbox.com/) || headers=""
+  country=$(printf '%s\n' "$headers" | tr -d '\r' | sed -nE 's@^location:[[:space:]]*(https://www\.xbox\.com)?/[a-z]{2}-([a-z]{2})/.*@\2@Ip' | head -n1)
+  country=${country^^}
+  if [[ -n "$country" && -n ${COUNTRY_NAMES[$country]:-} ]]; then echo "$country"; else service_reachability "$1" https://www.xbox.com/; fi
+}
+lookup_discord() {
+  local version="$1" response country
+  response=$(make_request GET 'https://discord.com/api/v9/auth/location-metadata' --ip-version "$version" --user-agent "$USER_AGENT")
+  country=$(jq -er '.country_code | strings | ascii_upcase | select(test("^[A-Z]{2}$"))' <<<"$response" 2>/dev/null) || country=""
+  if [[ -n "$country" ]]; then printf '%s\n' "$country"; else service_reachability "$version" https://discord.com/api/v10/gateway; fi
+}
 
 lookup_blizzard() {
   local ip_version="$1"
@@ -2422,7 +2463,7 @@ print_combined_legend() {
     done
     printf '\n'
   done < <(jq -r '
-    map([.results | (.primary[]?, .custom[]?, .gaming[]?) | (.ipv4 // .ipv6 // "") | select(type=="string" and test("^[A-Z]{2}$"))]) as $cols
+    map([.results | (.primary[]?, .custom[]?, .gaming[]?) | (.ipv4 // .ipv6 // "") | select(type=="string" and test("^[A-Z]{2}$") and . != "EU")]) as $cols
     | ($cols | flatten | unique) as $codes
     | [$codes[] as $c | {code:$c, p:[$cols[] | . as $a | if length==0 then 0 else ((map(select(.==$c))|length)*100/($a|length)|round) end]}]
     | sort_by([(.p[] | - .), .code])[]
