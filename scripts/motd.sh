@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-readonly MOTD_VERSION="1.2.10"
+readonly MOTD_VERSION="1.2.11"
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly CONFIG_FILE="/etc/dist-motd.conf"
 readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
@@ -886,44 +886,62 @@ show_firewall_info() {
                 printf "${COLOR_LABEL}%-22s${COLOR_GREEN}%s${RESET}\n" "UFW Status:" "${status}"
                 
                 if [[ "${SHOW_FIREWALL_RULES}" = "true" ]]; then
-                    if [[ -n "$rules_output" ]]; then
-                        local rules_array
-                        mapfile -t rules_array < <(echo "${rules_output}" | "${AWK}" '/ALLOW/ {
-                            port=$1
-                            from=""
-                            for (i=3; i<=NF; i++) {
-                                if ($i != "ALLOW") from=from $i " "
-                            }
-                            gsub(/[[:space:]]+$/, "", from)
-                            sub(/#.*/, "", from)
-                            gsub(/[[:space:]]+$/, "", from)
-                            
-                            if (port ~ /\(v6\)/) {
-                                sub(/ \(v6\)/, "", port)
-                                if (from == "Anywhere") from = "Anywhere (v6)"
-                            }
-                            
-                            print port "|" from
+                    local section port action source comment family key i j duplicate
+                    local -a ports=() actions=() sources=() comments=() families=()
+                    while IFS=$'\x1f' read -r port action source comment family; do
+                        [[ -n "$port" ]] || continue
+                        duplicate=false
+                        for i in "${!ports[@]}"; do
+                            if [[ "${ports[i]}" == "$port" && "${actions[i]}" == "$action" && "${sources[i]}" == "$source" && "${comments[i]}" == "$comment" && "${families[i]}" != "$family" ]]; then
+                                families[i]=both; duplicate=true; break
+                            fi
+                        done
+                        [[ "$duplicate" == true ]] && continue
+                        ports+=("$port"); actions+=("$action"); sources+=("$source"); comments+=("$comment"); families+=("$family")
+                    done < <(printf '%s\n' "$rules_output" | "$AWK" '
+                        function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
+                        {
+                            line=$0; note=""; pos=index(line," # ")
+                            if(pos) {note=trim(substr(line,pos+3)); line=substr(line,1,pos-1)}
+                            if (!match(line, /[[:space:]]+(ALLOW|DENY|REJECT|LIMIT)([[:space:]]+(IN|OUT|FWD))?[[:space:]]+/)) next
+                            dst=trim(substr(line,1,RSTART-1)); act=trim(substr(line,RSTART,RLENGTH)); src=trim(substr(line,RSTART+RLENGTH)); fam="4"
+                            if(dst ~ /\(v6\)/ || src ~ /\(v6\)/ || src ~ /:/ || dst ~ /:/) fam="6"
+                            sub(/[[:space:]]*\(v6\)/,"",dst); sub(/[[:space:]]*\(v6\)/,"",src)
+                            gsub(/[[:space:]]+/," ",act); sub(/ IN$/,"",act)
+                            gsub(/[[:cntrl:]]/,"",note)
+                            printf "%s%c%s%c%s%c%s%c%s\n",dst,31,act,31,src,31,note,31,fam
                         }')
-                        
-                        if [[ ${#rules_array[@]} -gt 0 ]]; then
-                            declare -A grouped_rules
-                            for rule in "${rules_array[@]}"; do
-                                local port="${rule%%|*}"
-                                local from="${rule##*|}"
-                                grouped_rules["${from}"]+="${port}, "
-                            done
-                            
-                            echo -e "${COLOR_LABEL}Rules:${RESET}"
-                            for from in "${!grouped_rules[@]}"; do
-                                local ports="${grouped_rules[${from}]}"
-                                ports="${ports%, }"
-                                echo -e "  ${COLOR_VALUE}${ports} ALLOW from ${from}${RESET}"
-                            done
-                        else
-                            echo -e "${COLOR_LABEL}Rules:${RESET} None"
-                        fi
-                    fi
+                    local printed=false heading color suffix display_action comment_width=0 port_width=0
+                    for i in "${!ports[@]}"; do
+                        (( ${#ports[i]} > port_width )) && port_width=${#ports[i]}
+                        (( ${#comments[i]} > comment_width )) && comment_width=${#comments[i]}
+                    done
+                    for section in Public Restricted Blocked Other; do
+                        heading=false
+                        for i in "${!ports[@]}"; do
+                            action=${actions[i]}; source=${sources[i]}; port=${ports[i]}; comment=${comments[i]}
+                            case "$action" in
+                                DENY|REJECT) key=Blocked ;;
+                                ALLOW|LIMIT) if [[ "$source" == Anywhere ]]; then key=Public; else key=Restricted; fi ;;
+                                *) key=Other ;;
+                            esac
+                            [[ "$key" == "$section" ]] || continue
+                            if [[ "$heading" == false ]]; then
+                                printf "${COLOR_LABEL}%s:${RESET}\n" "$section"; heading=true; printed=true
+                            fi
+                            suffix=""; [[ ${families[i]} == both ]] || suffix=" (IPv${families[i]})"
+                            color=$COLOR_VALUE; display_action=""
+                            case "$action" in
+                                ALLOW) ;;
+                                DENY|REJECT) color=$COLOR_RED; display_action=" $action" ;;
+                                *) color=$COLOR_YELLOW; display_action=" $action" ;;
+                            esac
+                            printf "  ${COLOR_VALUE}%-*s${RESET}  ${COLOR_MUTED}%-*s${RESET}" "$port_width" "$port" "$comment_width" "$comment"
+                            if [[ "$section" != Public ]]; then printf "  ${COLOR_LABEL}%s${RESET}" "$source"; fi
+                            printf "${color}%s${RESET}${COLOR_MUTED}%s${RESET}\n" "$display_action" "$suffix"
+                        done
+                    done
+                    if [[ "$printed" == false ]]; then printf "${COLOR_LABEL}Rules:${RESET} None\n"; fi
                 fi
             else
                 printf "${COLOR_LABEL}%-22s${COLOR_RED}%s${RESET}\n" "UFW Status:" "${status:-inactive}"
