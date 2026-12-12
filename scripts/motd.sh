@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-readonly MOTD_VERSION="1.2.17"
+readonly MOTD_VERSION="1.2.18"
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly CONFIG_FILE="/etc/dist-motd.conf"
 readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
@@ -455,7 +455,7 @@ show_logo() {
             fi
         fi
         for ((i=0; i<width; i++)); do line+="─"; done
-        printf '%s%s%s\n' "${COLOR_BAR_EMPTY}" "$line" "${RESET}"
+        printf '%b%s%b\n' "${COLOR_BAR_EMPTY}" "$line" "${RESET}"
     fi
 }
 
