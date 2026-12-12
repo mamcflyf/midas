@@ -2582,9 +2582,27 @@ print_combined() {
   local data="$1" group title line i val service padded first=1
   local -a labels values groups
   mapfile -t labels < <(jq -r '.[].label' <<< "$data")
-  while IFS=$'\t' read -r label ip source asn org; do
-    printf '%s: %s\n' "$(color HEADER "$label")" "$(bold "$(mask_text "$ip")")"
-  done < <(jq -r '.[] | [.label, (.ipv4 // .ipv6 // "N/A"), (.source // ""), .asn, .organization] | @tsv' <<< "$data")
+  local label ip masked block_width used=0 cols=0
+  if [[ -t 1 ]]; then
+    cols=$(tput cols 2>/dev/null) || cols=80
+    [[ $cols =~ ^[0-9]+$ ]] || cols=80
+  fi
+  while IFS=$'\t' read -r label ip; do
+    masked=$(mask_text "$ip")
+    block_width=$((${#label}+2+${#masked}))
+    if (( used > 0 )); then
+      if (( cols > 0 && used+3+block_width > cols )); then
+        printf '\n'
+        used=0
+      else
+        printf ' %s ' "$(color NULL '│')"
+        used=$((used+3))
+      fi
+    fi
+    printf '%s %s' "$(color HEADER "$label:")" "$(bold "$masked")"
+    used=$((used+block_width))
+  done < <(jq -r '.[] | [.label, (.ipv4 // .ipv6 // "N/A")] | @tsv' <<< "$data")
+  printf '\n'
   case "$GROUPS_TO_SHOW" in custom|gaming) groups=("$GROUPS_TO_SHOW");; primary|cdn) groups=("$GROUPS_TO_SHOW");; *) groups=(custom gaming primary);; esac
   for group in "${groups[@]}"; do
     case $group in custom) title='Popular Services';; gaming) title='Game Services';; primary) title='GeoIP Services';; cdn) title='CDN services';; esac
