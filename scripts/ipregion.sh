@@ -957,6 +957,7 @@ is_ipv6_over_ipv4_service() {
 
 spinner_start() {
   local delay=0.1
+  local progress_label="${1:-}"
   # shellcheck disable=SC1003
   local spinstr='|/-\\'
   local current_service
@@ -974,7 +975,7 @@ spinner_start() {
 
         printf "\r\033[K%s %s %s" \
           "$(color HEADER "${spinstr:$i:1}")" \
-          "$(color HEADER "Checking:")" \
+          "$(color HEADER "Checking${progress_label:+ $progress_label}:")" \
           "$(color SERVICE "$current_service")"
 
         sleep $delay
@@ -992,7 +993,7 @@ spinner_stop() {
     kill "$spinner_pid" 2>/dev/null
     wait "$spinner_pid" 2>/dev/null
     spinner_pid=""
-    printf "\\r%*s\\r" 40 " "
+    printf "\r\033[K"
   fi
 
   if [[ -f "$SPINNER_SERVICE_FILE" ]]; then
@@ -2443,6 +2444,20 @@ print_combined() {
   fi
 }
 
+collect_with_progress() (
+  local label="$1" addr="$2" family="$3" rc
+  if [[ $JSON_OUTPUT != true && $VERBOSE != true && -t 2 ]]; then
+    SPINNER_SERVICE_FILE=$(mktemp "${TMPDIR:-/tmp}/ipregion_spinner_XXXXXX") || return 1
+    trap 'spinner_stop >&2; exit 130' INT TERM
+    trap 'spinner_stop >&2' EXIT
+    spinner_start "$label${addr:+ $addr}" >&2
+    collect_column "$label" "$addr" "$family"
+    rc=$?
+    return "$rc"
+  fi
+  collect_column "$label" "$addr" "$family"
+)
+
 entrypoint() {
   local arg addr label result data n=0
   local -a addresses=() outputs=()
@@ -2458,13 +2473,11 @@ entrypoint() {
   ((${#addresses[@]})) || addresses=("")
   for addr in "${addresses[@]}"; do
     ((n+=1)); label=IPv4; ((n==1)) || label="IPv4 (#$n)"
-    [[ $JSON_OUTPUT == true ]] || printf 'Checking %s %s ...\n' "$label" "$addr" >&2
-    result=$(collect_column "$label" "$addr" 4) || return 1
+    result=$(collect_with_progress "$label" "$addr" 4) || return 1
     outputs+=("$result")
   done
   if [[ $IPV4_ONLY != true ]] && check_ip_support 6; then
-    [[ $JSON_OUTPUT == true ]] || printf 'Checking IPv6 ...\n' >&2
-    result=$(collect_column IPv6 '' 6) || return 1
+    result=$(collect_with_progress IPv6 '' 6) || return 1
     if [[ $(jq -r '.ipv6 // empty' <<< "$result") != '' ]]; then outputs+=("$result"); fi
   fi
   data=$(printf '%s\n' "${outputs[@]}" | jq -s '.') || return 1
