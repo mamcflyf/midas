@@ -7,7 +7,7 @@
 export LC_ALL=C
 
 # Configuration
-IPERF_TIMEOUT=15
+IPERF_TIMEOUT=20
 IPERF_TEST_DURATION=10
 PARALLEL_STREAMS=8
 FALLBACK_STREAMS=1
@@ -154,33 +154,6 @@ EXAMPLES:
 EOF
 }
 
-# Find available iperf3 port
-find_available_port() {
-    local host="$1"
-    local port result
-
-    log_debug "Scanning ports for $host"
-
-    for port in "${IPERF_PORT_RANGE[@]}"; do
-        log_debug "Trying $host:$port"
-
-        if result=$(timeout "$IPERF_TIMEOUT" \
-            iperf3 -4 -c "$host" -p "$port" -t 1 -J 2>/dev/null); then
-
-            if jq -e '(.error == null) and
-                (.end.sum_received.bits_per_second > 0)' \
-                >/dev/null 2>&1 <<< "$result"; then
-
-                log_debug "Found working port $port"
-                echo "$port"
-                return 0
-            fi
-        fi
-    done
-
-    return 1
-}
-
 # Run iperf3 test
 test_iperf_server() {
     local host="$1"
@@ -248,67 +221,81 @@ get_ping() {
     echo "${result:-N/A}"
 }
 
-# Test a single host
+# Test a single host, retaining successful directions across ports
+# Return 0 for complete, 1 for partial or unavailable.
 test_host() {
-    local city="$1"
-    local host="$2"
-    local is_fallback="${3:-false}"
-    local port download upload ping_result
+    local city="$1" host="$2" is_fallback="${3:-false}"
+    local port speed download="-" upload="-" ping_result="N/A"
     local display_city="$city"
+    local ports=("${IPERF_PORT_RANGE[@]}")
 
-    if ! port=$(find_available_port "$host"); then
-        return 1
+    if [[ "$host" == "${SERVERS[Moscow]}" ]]; then
+        ports=(5207 5209 5206 5204 5208 5205 5203 5202 5201)
     fi
 
-    download=$(measure_speed "$host" "$port" download) || download="-"
-    upload=$(measure_speed "$host" "$port" upload) || upload="-"
+    HOST_RESULT=""
+    for port in "${ports[@]}"; do
+        log_debug "Trying $host:$port"
+        if [[ "$download" == "-" ]]; then
+            if speed=$(measure_speed "$host" "$port" download); then
+                download="$speed Mbps"
+            fi
+        fi
+        if [[ "$upload" == "-" ]]; then
+            if speed=$(measure_speed "$host" "$port" upload); then
+                upload="$speed Mbps"
+            fi
+        fi
+        if [[ "$download" != "-" && "$upload" != "-" ]]; then
+            break
+        fi
+    done
 
     if [[ "$download" == "-" && "$upload" == "-" ]]; then
         return 1
     fi
 
     ping_result=$(get_ping "$host")
-
     [[ "$is_fallback" == true ]] && display_city="$city (F)"
-    [[ "$download" != "-" ]] && download="$download Mbps"
-    [[ "$upload" != "-" ]] && upload="$upload Mbps"
+    HOST_RESULT=$(printf '%-22s %-15s %-15s %-10s' \
+        "$display_city" "$download" "$upload" "$ping_result")
 
-    stop_spinner "Testing $city ($host:$port)... ✓"
-
-    RESULTS+=("$(printf '%-22s %-15s %-15s %-10s' \
-        "$display_city" "$download" "$upload" "$ping_result")")
-
-    return 0
+    [[ "$download" != "-" && "$upload" != "-" ]]
 }
 
-# Test primary and fallback servers
+# Test primary and fallback servers without mixing their results
 test_server() {
     local city="$1"
     local host="${SERVERS[$city]}"
     local fallback_host="${FALLBACK_SERVERS[$city]}"
     local fallback_city="${FALLBACK_CITIES[$city]}"
+    local HOST_RESULT="" primary_result=""
 
     start_spinner "Testing $city ($host)..."
-
     if test_host "$city" "$host"; then
+        stop_spinner "Testing $city... ✓"
+        RESULTS+=("$HOST_RESULT")
         return 0
     fi
-
-    stop_spinner "Primary server failed"
-
-    log_debug "Trying fallback $fallback_host"
+    primary_result="$HOST_RESULT"
+    stop_spinner "Primary server incomplete"
 
     start_spinner "Testing $fallback_city ($fallback_host)..."
-
     if test_host "$fallback_city" "$fallback_host" true; then
+        stop_spinner "Testing $fallback_city... ✓"
+        RESULTS+=("$HOST_RESULT")
         return 0
     fi
+    stop_spinner "Testing $city... incomplete"
 
-    stop_spinner "Testing $city... ✗"
-
-    RESULTS+=("$(printf '%-22s %-15s %-15s %-10s' \
-        "$city" "-" "-" "N/A")")
-
+    if [[ -n "$primary_result" ]]; then
+        RESULTS+=("$primary_result")
+    elif [[ -n "$HOST_RESULT" ]]; then
+        RESULTS+=("$HOST_RESULT")
+    else
+        RESULTS+=("$(printf '%-22s %-15s %-15s %-10s' \
+            "$city" "-" "-" "N/A")")
+    fi
     return 1
 }
 
