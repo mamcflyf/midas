@@ -2559,7 +2559,11 @@ collect_with_progress() (
     SPINNER_SERVICE_FILE=$(mktemp "${TMPDIR:-/tmp}/ipregion_spinner_XXXXXX") || return 1
     trap 'spinner_stop >&2; exit 130' INT TERM
     trap 'spinner_stop >&2' EXIT
-    spinner_start "$label${addr:+ $addr}" >&2
+    if [[ $label == WARP || $label == Psiphon ]]; then
+      spinner_start "$label" >&2
+    else
+      spinner_start "$label${addr:+ $addr}" >&2
+    fi
     collect_column "$label" "$addr" "$family"
     rc=$?
     return "$rc"
