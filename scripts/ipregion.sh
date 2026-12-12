@@ -1005,9 +1005,9 @@ spinner_stop() {
 # Keep network errors away from the interactive spinner.
 request_curl() {
   if [[ "$VERBOSE" == true ]]; then
-    command curl "$@" --show-error
+    command curl --noproxy "" "$@" --show-error
   else
-    command curl "$@" --no-show-error 2>/dev/null
+    command curl --noproxy "" "$@" --no-show-error 2>/dev/null
   fi
 }
 
@@ -1015,9 +1015,9 @@ timed_curl() {
   local duration="$1"
   shift
   if [[ "$VERBOSE" == true ]]; then
-    timeout "$duration" curl "$@" --show-error
+    timeout "$duration" curl --noproxy "" "$@" --show-error
   else
-    timeout "$duration" curl "$@" --no-show-error 2>/dev/null
+    timeout "$duration" curl --noproxy "" "$@" --no-show-error 2>/dev/null
   fi
 }
 
@@ -1086,7 +1086,7 @@ make_request() {
   fi
 
   if [[ -n "$PROXY_ADDR" ]]; then
-    curl_args+=(--proxy "socks5://$PROXY_ADDR")
+    curl_args+=(--proxy "socks5h://$PROXY_ADDR")
   fi
 
   if [[ -n "$INTERFACE_NAME" ]]; then
@@ -1819,7 +1819,7 @@ lookup_google() {
 	curl_args=()
 	
 	if [[ -n "$PROXY_ADDR" ]]; then
-	  curl_args+=(--proxy "socks5://$PROXY_ADDR")
+	  curl_args+=(--proxy "socks5h://$PROXY_ADDR")
 	fi
 
 	if [[ -n "$INTERFACE_NAME" ]]; then
@@ -2064,7 +2064,7 @@ lookup_bing() {
   curl_args=()
 
   if [[ -n "$PROXY_ADDR" ]]; then
-    curl_args+=(--proxy "socks5://$PROXY_ADDR")
+    curl_args+=(--proxy "socks5h://$PROXY_ADDR")
   fi
 
   if [[ -n "$INTERFACE_NAME" ]]; then
@@ -2094,11 +2094,16 @@ lookup_spotify_signup() {
 
   local ip_version="$1"
   local response status is_country_launched available color_name
+  local curl_ip_flag="-$ip_version"
+  local -a curl_args=()
+  [[ -n "$PROXY_ADDR" ]] && curl_args+=(--proxy "socks5h://$PROXY_ADDR")
+  [[ -n "$INTERFACE_NAME" ]] && curl_args+=(--interface "$INTERFACE_NAME")
 
   response=$(timed_curl "$CURL_TIMEOUT" $SELECTED_DOH_URL -s "https://spclient.wg.spotify.com/signup/public/v1/account/?validate=1&key=$SPOTIFY_API_KEY" $curl_ip_flag "${curl_args[@]}" \
     --header "X-Client-Id: $SPOTIFY_CLIENT_ID" \
 	--user-agent "$USER_AGENT")
 
+  [[ -n "$response" ]] || return 0
   status=$(process_json "$response" ".status")
   is_country_launched=$(process_json "$response" ".is_country_launched")
 
@@ -2127,7 +2132,7 @@ lookup_amazon_prime() {
   curl_args=()
 
   if [[ -n "$PROXY_ADDR" ]]; then
-    curl_args+=(--proxy "socks5://$PROXY_ADDR")
+    curl_args+=(--proxy "socks5h://$PROXY_ADDR")
   fi
 
   if [[ -n "$INTERFACE_NAME" ]]; then
@@ -2159,7 +2164,7 @@ service_reachability() {
   local version="$1" url="$2" code
   local -a args=(-s -L --max-redirs 8 --proto-redir '=https' -o /dev/null -w '%{http_code}' --connect-timeout "$CURL_TIMEOUT" --max-time "$CURL_TIMEOUT" -"$version" -A "$USER_AGENT")
   [[ -n "$INTERFACE_NAME" ]] && args+=(--interface "$INTERFACE_NAME")
-  [[ -n "$PROXY_ADDR" ]] && args+=(--proxy "socks5://$PROXY_ADDR")
+  [[ -n "$PROXY_ADDR" ]] && args+=(--proxy "socks5h://$PROXY_ADDR")
   if ! code=$(request_curl "${args[@]}" $SELECTED_DOH_URL "$url"); then
     log "$LOG_INFO" "$url: request failed (HTTP ${code:-000})"
     echo 'N/A'
@@ -2193,7 +2198,7 @@ service_geo_headers() {
   local version="$1" url="$2"
   local -a args=(-sS -D - -o /dev/null --connect-timeout "$CURL_TIMEOUT" --max-time "$CURL_TIMEOUT" -"$version" -A "$USER_AGENT")
   [[ -n "$INTERFACE_NAME" ]] && args+=(--interface "$INTERFACE_NAME")
-  [[ -n "$PROXY_ADDR" ]] && args+=(--proxy "socks5://$PROXY_ADDR")
+  [[ -n "$PROXY_ADDR" ]] && args+=(--proxy "socks5h://$PROXY_ADDR")
   if [[ "$VERBOSE" == true ]]; then
     request_curl "${args[@]}" $SELECTED_DOH_URL "$url"
   else
@@ -2257,7 +2262,7 @@ lookup_steam() {
   fi
 
   local curl_args=()
-  [[ -n "$PROXY_ADDR" ]] && curl_args+=(--proxy "socks5://$PROXY_ADDR")
+  [[ -n "$PROXY_ADDR" ]] && curl_args+=(--proxy "socks5h://$PROXY_ADDR")
   [[ -n "$INTERFACE_NAME" ]] && curl_args+=(--interface "$INTERFACE_NAME")
 
   local tmpresult
@@ -2333,7 +2338,7 @@ lookup_playstation() {
   fi
 
   local curl_args=()
-  [[ -n "$PROXY_ADDR" ]] && curl_args+=(--proxy "socks5://$PROXY_ADDR")
+  [[ -n "$PROXY_ADDR" ]] && curl_args+=(--proxy "socks5h://$PROXY_ADDR")
   [[ -n "$INTERFACE_NAME" ]] && curl_args+=(--interface "$INTERFACE_NAME")
 
   local tmpresult
@@ -2451,9 +2456,18 @@ public_ipv4() {
 collect_column() (
   local label="$1" addr="$2" family="$3"
   JSON_OUTPUT=true
+  unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
   ARR_PRIMARY=(); ARR_CUSTOM=(); ARR_CDN=()
   EXTERNAL_IPV4=""; EXTERNAL_IPV6=""
   INTERFACE_NAME="$addr"
+  if [[ $label == WARP || $label == Psiphon ]]; then
+    SELECTED_DOH_URL=""
+  fi
+  if [[ $label == Psiphon ]]; then
+    INTERFACE_NAME=""
+    PROXY_ADDR="$addr"
+    SELECTED_DOH_URL=""
+  fi
   IPV4_ONLY=false; IPV6_ONLY=false
   if [[ $family == 4 ]]; then IPV4_ONLY=true; else IPV6_ONLY=true; fi
   check_ip_support 4; IPV4_SUPPORTED=$?
@@ -2477,7 +2491,7 @@ print_combined_legend() {
   printf '\n%s\n' "$(color HEADER 'Legend')"
   printf '%s  %s' "$(color TABLE_HEADER "$(printf '%-6s' Code)")" "$(color TABLE_HEADER "$(printf '%-21s' Country)")"
   for label in "${labels[@]}"; do
-    printf '%s  ' "$(color TABLE_HEADER "$(printf '%-*s' "$((${#label}+2))" "$label")")"
+    printf '%s  ' "$(color TABLE_HEADER "$(printf '%-*s' "$((${#label}<6?6:${#label}+2))" "$label")")"
   done
   printf '\n'
   while IFS='|' read -r -a cells; do
@@ -2489,7 +2503,7 @@ print_combined_legend() {
       if (( i == ${#labels[@]} - 1 )); then
         printf '%s' "${cells[i+1]:-}"
       else
-        printf '%-*s  ' "$(( ${#labels[i]} + 2 ))" "${cells[i+1]:-}"
+        printf '%-*s  ' "$(( ${#labels[i]} < 6 ? 6 : ${#labels[i]} + 2 ))" "${cells[i+1]:-}"
       fi
     done
     printf '\n'
@@ -2515,7 +2529,7 @@ print_combined() {
     printf '\n%s\n' "$(color HEADER "$title")"
     if (( first )); then
       printf '%s' "$(color TABLE_HEADER "$(printf '%-29s' Service)")"
-      for label in "${labels[@]}"; do printf '%s  ' "$(color TABLE_HEADER "$(printf '%-*s' "$((${#label}+2))" "$label")")"; done
+      for label in "${labels[@]}"; do printf '%s  ' "$(color TABLE_HEADER "$(printf '%-*s' "$((${#label}<6?6:${#label}+2))" "$label")")"; done
       printf '\n'
       first=0
     fi
@@ -2524,11 +2538,11 @@ print_combined() {
       printf '%s' "$(color SERVICE "$(printf '%-29s' "$service")")"
       for ((i=1;i<=${#labels[@]};i++)); do
         val=$(jq -r --argjson i "$i" '.[$i]' <<< "$line")
-        padded=$(printf '%-*s' "$((${#labels[i-1]}+2))" "$val")
+        padded=$(printf '%-*s' "$((${#labels[i-1]}<6?6:${#labels[i-1]}+2))" "$val")
         if [[ $val == No && $service != "Google Search Captcha" ]]; then
           printf '%s  ' "$(color ERROR "$padded")"
         else
-          printf '%s  ' "$(format_value "$padded" "$(printf '%-*s' "$((${#labels[i-1]}+2))" 'N/A')")"
+          printf '%s  ' "$(format_value "$padded" "$(printf '%-*s' "$((${#labels[i-1]}<6?6:${#labels[i-1]}+2))" 'N/A')")"
         fi
       done
       printf '\n'
@@ -2575,6 +2589,17 @@ entrypoint() {
   if [[ $IPV4_ONLY != true ]] && check_ip_support 6; then
     result=$(collect_with_progress IPv6 '' 6) || return 1
     if [[ $(jq -r '.ipv6 // empty' <<< "$result") != '' ]]; then outputs+=("$result"); fi
+  fi
+  if ip link show dev warp >/dev/null 2>&1; then
+    result=$(collect_with_progress WARP warp 4) || return 1
+    outputs+=("$result")
+  fi
+  local proxy_addr
+  proxy_addr=$(ss -H -lntp 2>/dev/null | awk '/"psiphon"/ && $4 ~ /:1080$/ {print $4; exit}')
+  if [[ -n "$proxy_addr" ]]; then
+    [[ $proxy_addr != 0.0.0.0:1080 ]] || proxy_addr=127.0.0.1:1080
+    result=$(collect_with_progress Psiphon "$proxy_addr" 4) || return 1
+    outputs+=("$result")
   fi
   data=$(printf '%s\n' "${outputs[@]}" | jq -s '.') || return 1
   if [[ $JSON_OUTPUT == true ]]; then jq '{sources:.}' <<< "$data"; else clear_interactive_screen; print_combined "$data"; fi
