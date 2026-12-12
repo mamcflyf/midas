@@ -2,6 +2,7 @@
 
 set -euo pipefail
 
+readonly MOTD_VERSION="1.2.3"
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly CONFIG_FILE="/etc/dist-motd.conf"
 readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
@@ -265,8 +266,8 @@ create_motd_script() {
     log_info "${L_MOTD_SCRIPT_START}"
     
     
-    cat > "$build_dir/hook" << 'MOTD_EOF'
-#!/bin/bash
+    printf '#!/bin/bash\nreadonly MOTD_VERSION="%s"\n' "$MOTD_VERSION" > "$build_dir/hook"
+    cat >> "$build_dir/hook" << 'MOTD_EOF'
 
 if [[ -f "/etc/dist-motd.conf" ]]; then
     source "/etc/dist-motd.conf"
@@ -315,6 +316,7 @@ if [[ "${_THEME}" == "light" ]]; then
     COLOR_TITLE="\e[1;34m"
     COLOR_LABEL="\e[0;36m"
     COLOR_VALUE="\e[0;30m"
+    COLOR_BAR_EMPTY="\e[38;5;245m"
     COLOR_GREEN="\e[0;32m"
     COLOR_RED="\e[0;31m"
     COLOR_YELLOW="\e[0;33m"
@@ -324,13 +326,14 @@ else
     COLOR_TITLE="\e[1;37m"
     COLOR_LABEL="\e[0;36m"
     COLOR_VALUE="\e[0;37m"
+    COLOR_BAR_EMPTY="\e[38;5;240m"
     COLOR_GREEN="\e[0;32m"
     COLOR_RED="\e[0;31m"
     COLOR_YELLOW="\e[0;33m"
     BOLD="\e[1m"
     RESET="\e[0m"
 fi
-readonly COLOR_TITLE COLOR_LABEL COLOR_VALUE COLOR_GREEN COLOR_RED COLOR_YELLOW BOLD RESET
+readonly COLOR_BAR_EMPTY COLOR_TITLE COLOR_LABEL COLOR_VALUE COLOR_GREEN COLOR_RED COLOR_YELLOW BOLD RESET
 
 readonly TOILET="/usr/bin/toilet"
 readonly LAST="/usr/bin/last"
@@ -360,18 +363,20 @@ bar() {
     local total=$2
     local label_extra="${3:-}"
     local width=30
+    local i
     
     if [[ ! "${used}" =~ ^[0-9]+$ ]] || [[ ! "${total}" =~ ^[0-9]+$ ]] || [[ "${total}" -eq 0 ]]; then
         printf "[%-${width}s] N/A" ""
         return
     fi
     
+    if (( used > total )); then used=$total; fi
     local percent=$((100 * used / total))
     local filled=$((width * used / total))
     local empty=$((width - filled))
     local color
     
-    if [[ "${percent}" -lt 50 ]]; then 
+    if [[ "${percent}" -lt 60 ]]; then 
         color="${COLOR_GREEN}"
     elif [[ "${percent}" -lt 80 ]]; then 
         color="${COLOR_YELLOW}"
@@ -379,10 +384,10 @@ bar() {
         color="${COLOR_RED}"
     fi
     
-    printf "["
+    printf "${COLOR_LABEL}["
     for ((i=0; i<filled; i++)); do printf "${color}━"; done
-    for ((i=0; i<empty; i++)); do printf "${RESET}━"; done
-    printf "${RESET}] %d%%%s" "${percent}" "${label_extra}"
+    for ((i=0; i<empty; i++)); do printf "${COLOR_BAR_EMPTY}━"; done
+    printf "${COLOR_LABEL}] ${color}%d%%${COLOR_VALUE}%s${RESET}" "${percent}" "${label_extra}"
 }
 
 safe_cmd() {
@@ -415,7 +420,7 @@ format_uptime() {
 
 show_logo() {
     if [[ "${SHOW_LOGO}" = "true" ]]; then
-        echo -e "${COLOR_TITLE}Message Of The Day by MIDAS MOTD (v1.0)${RESET}"
+        echo -e "${COLOR_TITLE}Message Of The Day by MIDAS MOTD (v${MOTD_VERSION})${RESET}"
         echo -e "${COLOR_TITLE}-----------------------------------------${RESET}"
     fi
 }
@@ -519,6 +524,45 @@ show_kernel_version() {
     printf '\n'
 }
 
+show_os_info() {
+    local os_info="Unknown" distro="" version="" codename="" brand_color="$COLOR_VALUE" muted
+    local ID="" NAME="" VERSION_ID="" VERSION_CODENAME="" PRETTY_NAME="" VERSION="" UBUNTU_CODENAME=""
+    if [[ -r /etc/os-release ]]; then
+        . /etc/os-release
+        os_info="${PRETTY_NAME:-${NAME:-Unknown}}"
+    elif [[ -x "$LSB_RELEASE" ]]; then
+        os_info=$(safe_cmd "$LSB_RELEASE" -ds)
+    fi
+    if [[ "$_THEME" == light ]]; then
+        muted='\e[38;5;242m'
+    else
+        muted='\e[38;5;249m'
+    fi
+    case "$ID" in
+        debian)
+            distro=Debian; version="$VERSION_ID"
+            codename="${VERSION_CODENAME^}"
+            brand_color='\e[38;5;161m'
+            ;;
+        ubuntu)
+            distro=Ubuntu; version="$VERSION_ID"
+            [[ "$PRETTY_NAME" == *LTS* ]] && version+=' LTS'
+            codename="${VERSION_CODENAME:-$UBUNTU_CODENAME}"
+            if [[ "$VERSION" =~ \(([^()]*)\) ]]; then codename="${BASH_REMATCH[1]}"; fi
+            codename="${codename^}"
+            brand_color='\e[38;5;166m'
+            ;;
+    esac
+    printf "${COLOR_LABEL}%-22s${RESET}" 'OS:'
+    if [[ -n "$distro" && -n "$version" ]]; then
+        printf "${brand_color}%s${COLOR_VALUE} %s" "$distro" "$version"
+        [[ -z "$codename" ]] || printf " ${muted}(%s)" "$codename"
+        printf "${RESET}\n"
+    else
+        printf "${COLOR_VALUE}%s${RESET}\n" "${os_info:-Unknown}"
+    fi
+}
+
 show_system_info() {
     echo -e "\n${COLOR_TITLE}• System Details${RESET}"
     
@@ -529,16 +573,8 @@ show_system_info() {
     hostname_value=$(safe_cmd "${HOSTNAME}")
     printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Hostname:" "${hostname_value:-Unknown}"
     
-    local os_info
-    if [[ -x "${LSB_RELEASE}" ]]; then
-        os_info=$(safe_cmd "${LSB_RELEASE}" -ds)
-    elif [[ -f "/etc/os-release" ]]; then
-        os_info=$(safe_cmd "${GREP}" PRETTY_NAME /etc/os-release | "${CUT}" -d= -f2 | tr -d '"')
-    else
-        os_info="Unknown"
-    fi
-    printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "OS:" "${os_info}"
-    
+    show_os_info
+
     local kernel_version
     kernel_version=$(safe_cmd "${UNAME}" -r)
     show_kernel_version "$kernel_version"
@@ -693,11 +729,29 @@ show_cpu_info() {
         fi
         echo
         
-        local load_avg
-        if [[ -f "/proc/loadavg" ]]; then
-            load_avg=$(safe_cmd "${AWK}" '{print $1 " / " $2 " / " $3}' /proc/loadavg)
+        local load_1 load_5 load_15 load_value load_color load_ratio i
+        local -a load_values load_intervals=(1m 5m 15m)
+        printf "${COLOR_LABEL}%-22s${RESET}" "Load average:"
+        if read -r load_1 load_5 load_15 _ < /proc/loadavg 2>/dev/null; then
+            load_values=("$load_1" "$load_5" "$load_15")
+            for i in 0 1 2; do
+                load_value="${load_values[i]}"
+                load_color="$COLOR_VALUE"
+                if [[ "$vcpu" =~ ^[1-9][0-9]*$ && "$load_value" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+                    load_ratio=$(LC_ALL=C awk -v load="$load_value" -v cores="$vcpu" 'BEGIN {if (load >= cores) print "red"; else if (load >= cores * 0.7) print "yellow"; else print "green"}')
+                    case "$load_ratio" in
+                        red) load_color="$COLOR_RED" ;;
+                        yellow) load_color="$COLOR_YELLOW" ;;
+                        green) load_color="$COLOR_GREEN" ;;
+                    esac
+                fi
+                if (( i > 0 )); then printf "${COLOR_VALUE} / ${RESET}"; fi
+                printf "${load_color}%s${RESET} ${COLOR_BAR_EMPTY}(%s)${RESET}" "$load_value" "${load_intervals[i]}"
+            done
+        else
+            printf "${COLOR_YELLOW}N/A${RESET}"
         fi
-        printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Load average:" "${load_avg:-Unknown}"
+        printf '\n'
     fi
 }
 
@@ -1031,6 +1085,7 @@ create_settings_command() {
     
     cat > "$build_dir/motd-set" << SETTINGS_EOF
 #!/bin/bash
+readonly MOTD_VERSION="${MOTD_VERSION}"
 
 readonly CONFIG="/etc/dist-motd.conf"
 readonly WHIPTAIL="/usr/bin/whiptail"
@@ -1039,7 +1094,7 @@ readonly INSTALL_MARKER="/opt/motd/midas-motd-v2"
 load_motdset_lang() {
     local lang="\${1:-ru}"
     if [[ "\${lang}" == "en" ]]; then
-        MS_TITLE="MOTD v2.5.0"
+        MS_TITLE="MIDAS MOTD v\${MOTD_VERSION}"
         MS_MENU_PROMPT="Choose action:"
         MS_MENU_CONFIGURE="Configure MOTD display"
         MS_MENU_SERVICES="Configure Services Status"
@@ -1102,7 +1157,7 @@ load_motdset_lang() {
         MS_IDENTITY_WARNING="This changes the real hostname. Services using the old name may require reconfiguration. Continue?"
 
     else
-        MS_TITLE="MOTD v2.5.0"
+        MS_TITLE="MIDAS MOTD v\${MOTD_VERSION}"
         MS_MENU_PROMPT="Выберите действие:"
         MS_MENU_CONFIGURE="Настроить отображение MOTD"
         MS_MENU_SERVICES="Настроить Services Status"
@@ -1670,8 +1725,13 @@ main() {
 
     configure_login_defaults
 
-    log_info "${L_INSTALL_DONE}"
+    log_info "${L_INSTALL_DONE} (v${MOTD_VERSION})"
     printf '%s\n' "${L_BANNER_MOTD}" "${L_BANNER_SET}" "${L_BANNER_REMOVE}"
+    # Refresh the terminal only after a successful installation/update.
+    if [[ -t 1 && -n "${TERM:-}" && "${TERM:-}" != dumb ]]; then
+        clear 2>/dev/null || printf '\033[2J\033[H'
+        "$CMD_MOTD" || log_warn "MIDAS MOTD preview failed; installation completed"
+    fi
 }
 
 main "$@"
