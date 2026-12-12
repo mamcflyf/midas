@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-readonly MOTD_VERSION="1.2.23"
+readonly MOTD_VERSION="1.3"
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly CONFIG_FILE="/etc/dist-motd.conf"
 readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
@@ -653,9 +653,6 @@ show_system_info() {
     if [[ -n "${SERVER_LABEL:-}" ]]; then
         printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Server name:" "$SERVER_LABEL"
     fi
-    local hostname_value
-    hostname_value=$(safe_cmd "${HOSTNAME}")
-    printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Hostname:" "${hostname_value:-Unknown}"
     
     show_os_info
 
@@ -1218,7 +1215,6 @@ show_health() {
     if [[ "$wait" == N/A ]]; then wait_color="$COLOR_MUTED"; else LC_ALL=C awk -v v="$wait" 'BEGIN {exit !(v>=10)}' && wait_color="$COLOR_YELLOW"; wait+='%'; fi
     printf '%b%-22s%b%s%b / %b%s%b\n' "$COLOR_LABEL" 'Steal / I/O wait:' "$steal_color" "$steal" "$COLOR_VALUE" "$wait_color" "$wait" "$RESET"
     [[ "$HEALTH_DISK" == N/A ]] || health_row 'Disk latency:' "$HEALTH_DISK" ' ms' 20
-    printf '%b%-22s%b%s / %s%b\n' "$COLOR_LABEL" 'Failed / OOM:' "$COLOR_VALUE" "${HEALTH_FAILED:-N/A}" "${HEALTH_OOM:-N/A}" "$RESET"
 }
 probe_connectivity() {
     local v4 v6 dns p1 p2 p3
