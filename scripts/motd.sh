@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-readonly MOTD_VERSION="1.3.1"
+readonly MOTD_VERSION="1.3.2"
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly CONFIG_FILE="/etc/dist-motd.conf"
 readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
@@ -841,9 +841,10 @@ show_memory_info() {
 
         
         if [[ -x "${FREE}" ]]; then
-            local mem_total mem_used mem_total_mb mem_used_mb
-            mem_total=$(safe_cmd "${FREE}" -m | "${AWK}" '/Mem:/ {print $2}')
-            mem_used=$(safe_cmd "${FREE}" -m | "${AWK}" '/Mem:/ {print $3}')
+            local mem_total mem_used swap_total swap_used memory_data
+            memory_data=$(safe_cmd "${FREE}" -m)
+            read -r mem_total mem_used < <(awk '/^Mem:/ {print $2,$3}' <<< "$memory_data")
+            read -r swap_total swap_used < <(awk '/^Swap:/ {print $2,$3}' <<< "$memory_data")
             
             printf "${COLOR_LABEL}%-22s" "RAM:"
             if [[ "${mem_total}" =~ ^[0-9]+$ ]] && [[ "${mem_used}" =~ ^[0-9]+$ ]]; then
@@ -856,6 +857,17 @@ show_memory_info() {
                 bar "${mem_used}" "${mem_total}" "${mem_label}"
             else
                 printf "N/A"
+            fi
+            echo
+            printf '%b%-22s' "$COLOR_LABEL" 'Swap:'
+            if [[ "$swap_total" =~ ^[0-9]+$ && "$swap_used" =~ ^[0-9]+$ ]]; then
+                if (( swap_total == 0 )); then
+                    printf '%bDisabled%b' "$COLOR_YELLOW" "$RESET"
+                else
+                    bar "$swap_used" "$swap_total" " ($swap_used MB / $swap_total MB)"
+                fi
+            else
+                printf '%bN/A%b' "$COLOR_MUTED" "$RESET"
             fi
             echo
         fi
@@ -1183,6 +1195,7 @@ show_services_info() {
 HEALTH_STEAL=N/A HEALTH_WAIT=N/A HEALTH_DISK=N/A HEALTH_FAILED=N/A HEALTH_OOM=N/A
 ALERTS=()
 FAILED_UNITS=()
+OOM_EVENTS=()
 collect_health_sample() {
     local a b da db dev
     a=$(awk 'NR==1 {for(i=2;i<=9;i++) t+=$i; print t,$6,$9}' /proc/stat)
@@ -1195,14 +1208,26 @@ collect_health_sample() {
     HEALTH_DISK=$(LC_ALL=C awk -v a="$da" -v b="$db" 'BEGIN {split(a,x);split(b,y); if(a!="" && b!="" && y[1]>x[1] && y[2]>=x[2]) printf "%.1f",(y[2]-x[2])/(y[1]-x[1]); else print "N/A"}')
 }
 health_counts() {
-    local out units=""
+    local out units="" events=""
     if out=$(timeout 2s systemctl --failed --type=service --no-legend --plain --no-pager --full 2>/dev/null); then
         units=$(awk '$1 ~ /\.service$/ {print $1}' <<< "$out")
         HEALTH_FAILED=$(awk 'NF {n++} END {print n+0}' <<< "$units")
     fi
-    if out=$(timeout 2s journalctl -k -b -q --no-pager -o cat 2>/dev/null) && (( EUID == 0 )); then HEALTH_OOM=$(awk '/Out of memory: Killed process|Memory cgroup out of memory: Killed process/ {n++} END {print n+0}' <<< "$out"); fi
+    if (( EUID == 0 )) && out=$(LC_ALL=C timeout 2s journalctl -k -b -q --no-pager -o short 2>/dev/null); then
+        events=$(LC_ALL=C awk '
+            /Out of memory: Killed process|Memory cgroup out of memory: Killed process/ {
+                name=$0; sub(/^.*Killed process [0-9]+ \(/,"",name); sub(/\) total-vm:.*$/,"",name)
+                gsub(/[[:cntrl:]]/,"?",name)
+                rss=0; found=0
+                for(i=1;i<=NF;i++) if($i ~ /^(anon|file|shmem)-rss:[0-9]+kB$/) {v=$i; sub(/^.*:/,"",v); sub(/kB$/,"",v); rss+=v; found++}
+                if(found==3) {if(rss>=1048576) mem=sprintf("%.2f GiB",rss/1048576); else mem=sprintf("%.0f MiB",rss/1024)} else mem="RSS N/A"
+                printf "O\t%s\t%s | %s %02d %s\n",name,mem,$1,$2,substr($3,1,5)
+            }' <<< "$out")
+        HEALTH_OOM=$(awk 'NF {n++} END {print n+0}' <<< "$events")
+    fi
     printf '%s %s\n' "$HEALTH_FAILED" "$HEALTH_OOM"
-    [[ -z "$units" ]] || printf '%s\n' "$units"
+    if [[ -n "$units" ]]; then while IFS= read -r unit; do printf 'F\t%s\n' "$unit"; done <<< "$units"; fi
+    [[ -z "$events" ]] || printf '%s\n' "$events"
     return 0
 }
 health_row() {
@@ -1214,9 +1239,16 @@ show_health() {
     [[ ${SHOW_HEALTH:-true} == true || ${SHOW_ATTENTION:-true} == true ]] || return 0
     collect_health_sample
     local -a health_data=()
-    mapfile -t health_data < <(cached_value health-counts-v2 60 health_counts)
+    mapfile -t health_data < <(cached_value health-counts-v3 60 health_counts)
     read -r HEALTH_FAILED HEALTH_OOM <<< "${health_data[0]:-N/A N/A}"
-    FAILED_UNITS=("${health_data[@]:1}")
+    local entry
+    FAILED_UNITS=() OOM_EVENTS=()
+    for entry in "${health_data[@]:1}"; do
+        case "$entry" in
+            F$'\t'*) FAILED_UNITS+=("${entry#*$'\t'}") ;;
+            O$'\t'*) OOM_EVENTS+=("${entry#*$'\t'}") ;;
+        esac
+    done
     [[ ${SHOW_HEALTH:-true} == true ]] || return 0
 
     local steal_color="$COLOR_GREEN" wait_color="$COLOR_GREEN" steal="$HEALTH_STEAL" wait="$HEALTH_WAIT"
@@ -1265,7 +1297,7 @@ show_connectivity() {
 }
 show_attention() {
     [[ ${SHOW_ATTENTION:-true} == true ]] || return 0
-    local disk msg color unit
+    local disk msg color unit event name detail
     [[ -e /run/reboot-required || ${KERNEL_REBOOT:-false} == true ]] && ALERTS+=("Kernel/system reboot required")
     disk=$(df -P / 2>/dev/null | awk 'NR==2 {gsub(/%/,"",$5);print $5}')
     [[ "$disk" =~ ^[0-9]+$ ]] && (( disk >= 80 )) && { if (( disk >= 95 )); then ALERTS+=("Critical disk usage ($disk%)"); else ALERTS+=("High disk usage ($disk%)"); fi; }
@@ -1284,6 +1316,12 @@ show_attention() {
                 printf '%b  ├─ %b%s%b\n' "$COLOR_MUTED" "$COLOR_VALUE" "$unit" "$RESET"
             done
             printf '%b  └─ Check: systemctl --failed%b\n' "$COLOR_MUTED" "$RESET"
+        elif [[ "$msg" == 'OOM kills'* ]]; then
+            for event in "${OOM_EVENTS[@]}"; do
+                name=${event%%$'\t'*}; detail=${event#*$'\t'}
+                printf '%b  ├─ %b%s %b(%s)%b\n' "$COLOR_MUTED" "$COLOR_VALUE" "$name" "$COLOR_MUTED" "$detail" "$RESET"
+            done
+            printf "%b  └─ Check: journalctl -k -b | grep 'Killed process'%b\n" "$COLOR_MUTED" "$RESET"
         fi
     done
 }
