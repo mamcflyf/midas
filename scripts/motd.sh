@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-readonly MOTD_VERSION="1.2.19"
+readonly MOTD_VERSION="1.2.20"
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly CONFIG_FILE="/etc/dist-motd.conf"
 readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
@@ -362,12 +362,45 @@ readonly DOCKER="/usr/bin/docker"
 readonly WC="/usr/bin/wc"
 readonly SYSTEMCTL="/bin/systemctl"
 
+# PAM may redirect stdout; query the controlling terminal first.
+terminal_columns() {
+    local size cols fd
+    for fd in /dev/tty /proc/self/fd/0 /proc/self/fd/1 /proc/self/fd/2; do
+        size=$( (stty size < "$fd") 2>/dev/null) || continue
+        cols=${size##* }
+        if [[ "$cols" =~ ^[1-9][0-9]{0,4}$ ]]; then printf '%s' "$cols"; return; fi
+    done
+    cols=${COLUMNS:-}
+    if [[ "$cols" =~ ^[1-9][0-9]{0,4}$ ]]; then printf '%s' "$cols"; return; fi
+    # tput without a TTY can return a static terminfo default, not the client width.
+    if [[ -t 0 || -t 1 || -t 2 ]]; then
+        cols=$(tput cols 2>/dev/null) || cols=""
+        if [[ "$cols" =~ ^[1-9][0-9]{0,4}$ ]]; then printf '%s' "$cols"; return; fi
+    fi
+    printf '64'
+}
+readonly TERM_COLS=$(terminal_columns)
+readonly CONTENT_COLS=$((TERM_COLS > 1 ? TERM_COLS - 1 : 1))
+
 bar() {
     local used=$1
     local total=$2
     local label_extra="${3:-}"
-    local width=30
+    local width=$((CONTENT_COLS - 22 - 4 - 20))
     local i
+    (( width > 30 )) && width=30
+    (( width < 10 )) && width=10
+    # Preserve the volume text; on very narrow screens move it intact.
+    local volume_next=false
+    if (( 22 + width + 5 + ${#label_extra} > CONTENT_COLS )); then
+        width=$((CONTENT_COLS - 22 - 5 - ${#label_extra}))
+        if (( width < 10 )); then
+            volume_next=true
+            width=$((CONTENT_COLS - 22 - 5))
+            (( width > 30 )) && width=30
+            (( width < 1 )) && width=1
+        fi
+    fi
     
     if [[ ! "${used}" =~ ^[0-9]+$ ]] || [[ ! "${total}" =~ ^[0-9]+$ ]] || [[ "${total}" -eq 0 ]]; then
         printf "%-${width}s N/A" ""
@@ -393,7 +426,16 @@ bar() {
     if (( percent < 60 )); then percent_color="$COLOR_VALUE"; fi
     for ((i=0; i<filled; i++)); do printf "${color}█"; done
     for ((i=0; i<empty; i++)); do printf "${COLOR_BAR_EMPTY}░"; done
-    printf "${RESET} ${percent_color}%d%%${COLOR_VALUE}%s${RESET}" "${percent}" "${label_extra}"
+    printf "${RESET} ${percent_color}%d%%${RESET}" "${percent}"
+    if [[ "$volume_next" == true && -n "$label_extra" ]]; then
+        if (( 22 + ${#label_extra} <= CONTENT_COLS )); then
+            printf '\n%22s' ''
+        else
+            printf '\n'
+        fi
+        label_extra=${label_extra# }
+    fi
+    printf '%b%s%b' "$COLOR_VALUE" "$label_extra" "$RESET"
 }
 
 safe_cmd() {
@@ -449,13 +491,8 @@ format_uptime() {
 show_logo() {
     if [[ "${SHOW_LOGO}" = "true" ]]; then
         echo -e "${COLOR_TITLE}Message Of The Day by MIDAS MOTD (v${MOTD_VERSION})${RESET}"
-        local width=76 cols line="" i
-        if [[ -t 1 ]]; then
-            cols=$(tput cols 2>/dev/null) || cols=76
-            if [[ "$cols" =~ ^[0-9]+$ ]] && (( cols > 0 && cols < width )); then
-                width=$cols
-            fi
-        fi
+        local width=76 line="" i
+        (( CONTENT_COLS < width )) && width=$CONTENT_COLS
         for ((i=0; i<width; i++)); do line+="─"; done
         printf '%b%s%b\n\n' "${COLOR_SEPARATOR}" "$line" "${RESET}"
     fi
@@ -921,7 +958,7 @@ show_firewall_info() {
                             gsub(/[[:cntrl:]]/,"",note)
                             printf "%s%c%s%c%s%c%s%c%s\n",dst,31,act,31,src,31,note,31,fam
                         }')
-                    local port_width=4 comment_width=20 suffix display_action color access
+                    local port_width=4 comment_width=20 suffix display_action color access stacked=false
                     if (( ${#ports[@]} == 0 )); then
                         printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Rules:" "None"
                     else
@@ -929,7 +966,16 @@ show_firewall_info() {
                             (( ${#ports[i]} > port_width )) && port_width=${#ports[i]}
                             (( ${#comments[i]} > comment_width )) && comment_width=${#comments[i]}
                         done
-                        printf "${COLOR_LABEL}%-*s  %-*s  %s${RESET}\n" "$comment_width" Service "$port_width" Port Access
+                        if (( comment_width + port_width + 4 + 15 > CONTENT_COLS )); then
+                            comment_width=7
+                            for i in "${!comments[@]}"; do
+                                (( ${#comments[i]} > comment_width )) && comment_width=${#comments[i]}
+                            done
+                        fi
+                        if (( comment_width + port_width + 4 + 15 > CONTENT_COLS )); then stacked=true; fi
+                        if [[ "$stacked" == false ]]; then
+                            printf "${COLOR_LABEL}%-*s  %-*s  %s${RESET}\n" "$comment_width" Service "$port_width" Port Access
+                        fi
                         for i in "${!ports[@]}"; do
                             port=${ports[i]}; comment=${comments[i]}; source=${sources[i]}; action=${actions[i]}
                             access=$source; [[ "$source" == Anywhere ]] && access=Any
@@ -943,7 +989,13 @@ show_firewall_info() {
                                 DENY*|REJECT*) color=$COLOR_RED; display_action=" $action" ;;
                                 *) color=$COLOR_YELLOW; display_action=" $action" ;;
                             esac
+                            if [[ "$stacked" == true ]] || (( comment_width + port_width + 4 + ${#access} + ${#suffix} + ${#display_action} > CONTENT_COLS )); then
+                                printf '%b%s%b\n' "$COLOR_MUTED" "${comment:-Service}" "$RESET"
+                                printf '%b  %s%b\n' "$COLOR_VALUE" "$port" "$RESET"
+                                printf '%b  %s%b%b%s%b%b%s%b\n' "$COLOR_VALUE" "$access" "$RESET" "$COLOR_MUTED" "$suffix" "$RESET" "$color" "$display_action" "$RESET"
+                            else
                             printf "${COLOR_MUTED}%-*s${RESET}  ${COLOR_VALUE}%-*s${RESET}  ${COLOR_VALUE}%s${RESET}${COLOR_MUTED}%s${RESET}${color}%s${RESET}\n" "$comment_width" "$comment" "$port_width" "$port" "$access" "$suffix" "$display_action"
+                            fi
                         done
                     fi
                 fi
@@ -986,8 +1038,7 @@ show_docker_info() {
 
         if [[ "${SHOW_DOCKER_RUNNING_LIST}" == "true" ]] && [[ "${runningcount}" -gt 0 ]] && [[ "${runningnamesoutput}" != "N/A" ]]; then
             local width col=0 item_width dot_color
-            width=$(tput cols 2>/dev/null) || width=80
-            [[ "$width" =~ ^[0-9]+$ ]] && (( width > 0 )) || width=80
+            width=$CONTENT_COLS
             while read -r name state; do
                 [[ -n "$name" ]] || continue
                 item_width=$(( ${#name} + 2 ))
