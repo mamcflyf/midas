@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 
+SCRIPT_URL="https://github.com/Davoyan/ipregion"
 DEPENDENCIES=("jq" "curl" "util-linux")
 USER_AGENT="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36"
 SPINNER_SERVICE_FILE=$(mktemp "${TMPDIR:-/tmp}/ipregion_spinner_XXXXXX")
@@ -2362,31 +2363,99 @@ main() {
   fi
 }
 
-# Multiple source addresses are tested in isolated invocations.
-# Explicit proxy/interface/family options retain their original semantics.
-entrypoint() {
-  local arg explicit=false json=false addr result rc=0
-  local -a addresses args=("$@") outputs=()
-  for arg in "$@"; do
-    case "$arg" in --source|--single|-i|--interface|-p|--proxy|-6|--ipv6|-h|--help) explicit=true;; -j|--json) json=true;; esac
-  done
-  if ! $explicit && command -v ip >/dev/null; then
-    mapfile -t addresses < <(ip -o -4 addr show scope global | awk '{split($4,a,"/"); if (!seen[a[1]]++) print a[1]}')
-    if ((${#addresses[@]} > 1)); then
-      for addr in "${addresses[@]}"; do
-        if $json; then
-          result=$(bash "$0" "${args[@]}" --source "$addr") || rc=1
-          outputs+=("$(jq -c --arg source "$addr" '. + {source_ipv4:$source}' <<<"$result" 2>/dev/null || jq -nc --arg source "$addr" '{source_ipv4:$source,error:"Check failed"}')")
-        else
-          printf '\n=== Source IPv4: %s ===\n' "$addr"
-          bash "$0" "${args[@]}" --source "$addr" || rc=1
-        fi
-      done
-      if $json; then printf '%s\n' "${outputs[@]}" | jq -s '{sources:.}'; fi
-      return "$rc"
-    fi
+# Exclude private and special-use IPv4 ranges from automatic discovery.
+public_ipv4() {
+  local a b c d
+  IFS=. read -r a b c d <<< "$1"
+  [[ $a =~ ^[0-9]+$ && $b =~ ^[0-9]+$ && $c =~ ^[0-9]+$ && $d =~ ^[0-9]+$ ]] || return 1
+  (( a > 0 && a < 224 && a != 10 && a != 127 &&
+     !(a == 100 && b >= 64 && b <= 127) &&
+     !(a == 169 && b == 254) && !(a == 172 && b >= 16 && b <= 31) &&
+     !(a == 192 && (b == 168 || (b == 0 && (c == 0 || c == 2)) || (b == 88 && c == 99))) &&
+     !(a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100))) &&
+     !(a == 203 && b == 0 && c == 113) ))
+}
+
+collect_column() (
+  local label="$1" addr="$2" family="$3" classification
+  JSON_OUTPUT=true
+  ARR_PRIMARY=(); ARR_CUSTOM=(); ARR_CDN=()
+  EXTERNAL_IPV4=""; EXTERNAL_IPV6=""
+  INTERFACE_NAME="$addr"
+  IPV4_ONLY=false; IPV6_ONLY=false
+  if [[ $family == 4 ]]; then IPV4_ONLY=true; else IPV6_ONLY=true; fi
+  check_ip_support 4; IPV4_SUPPORTED=$?
+  check_ip_support 6; IPV6_SUPPORTED=$?
+  get_external_ip
+  if [[ -n "$EXTERNAL_IPV4$EXTERNAL_IPV6" ]]; then
+    get_asn
+    case "$GROUPS_TO_SHOW" in
+      custom|gaming|primary|cdn) run_service_group "$GROUPS_TO_SHOW" ;;
+      *) run_service_group custom; run_service_group primary; run_service_group cdn ;;
+    esac
+    [[ $GROUPS_TO_SHOW != all ]] || classification=$(ip_classification)
   fi
-  main "$@"
+  finalize_json
+  jq -c --arg label "$label" --arg source "$addr" --arg asn "${asn:-}" --arg org "${asn_name:-}" --argjson classification "${classification:-null}" '. + {label:$label,source:$source,asn:$asn,organization:$org,classification:$classification}' <<< "$RESULT_JSON"
+)
+
+print_combined() {
+  local data="$1" group title line i val
+  local -a labels values groups
+  mapfile -t labels < <(jq -r '.[].label' <<< "$data")
+  while IFS=$'\t' read -r label ip source asn org; do
+    printf '%s: %s\n' "$(color HEADER "$label")" "$(bold "$ip")"
+  done < <(jq -r '.[] | [.label, (.ipv4 // .ipv6 // "N/A"), (.source // ""), .asn, .organization] | @tsv' <<< "$data")
+  case "$GROUPS_TO_SHOW" in custom|gaming) groups=(custom);; primary|cdn) groups=("$GROUPS_TO_SHOW");; *) groups=(custom primary);; esac
+  for group in "${groups[@]}"; do
+    case $group in custom) title='Popular services';; primary) title='GeoIP services';; cdn) title='CDN services';; esac
+    printf '\n%s\n' "$(color HEADER "$title")"
+    printf '%s' "$(color TABLE_HEADER "$(printf '%-29s' Service)")"
+    for label in "${labels[@]}"; do printf '%s' "$(color TABLE_HEADER "$(printf '%-15s' "$label")")"; done
+    printf '\n'
+    while IFS= read -r line; do
+      printf '%s' "$(color SERVICE "$(printf '%-29s' "$(jq -r '.[0]' <<< "$line")")")"
+      for ((i=1;i<=${#labels[@]};i++)); do
+        val=$(jq -r --argjson i "$i" '.[$i]' <<< "$line")
+        printf '%s' "$(format_value "$(printf '%-15s' "$val")" 'N/A            ')"
+      done
+      printf '\n'
+    done < <(jq -c --arg g "$group" '. as $cols | ([.[] | .results[$g][]?.service] | reduce .[] as $s ([]; if index($s) then . else .+[$s] end))[] as $s | [$s, ($cols[] | ([.results[$g][]? | select(.service==$s) | (.ipv4 // .ipv6 // "N/A")][0] // "N/A") | if .=="null" or .=="" then "N/A" else . end)]' <<< "$data")
+  done
+  if [[ $GROUPS_TO_SHOW == all ]]; then
+    printf '\n%s\n' "$(color HEADER 'IP Classification (ipapi.is)')"
+    jq -r '.[] | .label as $l | "\($l): " + (if .classification == null then "N/A" else (.classification | to_entries | map("\(.key)=\(.value)") | join(" | ")) end)' <<< "$data"
+    printf '\n%s\n' "$(color HEADER 'Geolocation Summary')"
+    jq -r '.[] | .label as $l | [.results.primary[], .results.custom[] | (.ipv4 // .ipv6 // "") | select(test("^[A-Z]{2}$"))] as $a | "\($l): " + (if ($a|length)==0 then "N/A" else ($a | group_by(.) | sort_by(-length) | map("\(.[0]) \((length*100/($a|length))|round)%") | join(" | ")) end)' <<< "$data"
+  fi
+}
+
+entrypoint() {
+  local arg addr label result data n=0
+  local -a addresses=() outputs=()
+  for arg in "$@"; do
+    case "$arg" in --source|--single|-i|--interface|-p|--proxy|-6|--ipv6|-h|--help) main "$@"; return $?;; esac
+  done
+  parse_arguments "$@"
+  install_dependencies
+  check_doh
+  while read -r addr; do
+    public_ipv4 "$addr" && addresses+=("$addr")
+  done < <(ip -o -4 addr show scope global 2>/dev/null | awk '{split($4,a,"/"); if (!seen[a[1]]++) print a[1]}')
+  ((${#addresses[@]})) || addresses=("")
+  for addr in "${addresses[@]}"; do
+    ((n+=1)); label=IPv4; ((n==1)) || label="IPv4 (#$n)"
+    [[ $JSON_OUTPUT == true ]] || printf 'Checking %s %s ...\n' "$label" "$addr" >&2
+    result=$(collect_column "$label" "$addr" 4) || return 1
+    outputs+=("$result")
+  done
+  if [[ $IPV4_ONLY != true ]] && check_ip_support 6; then
+    [[ $JSON_OUTPUT == true ]] || printf 'Checking IPv6 ...\n' >&2
+    result=$(collect_column IPv6 '' 6) || return 1
+    if [[ $(jq -r '.ipv6 // empty' <<< "$result") != '' ]]; then outputs+=("$result"); fi
+  fi
+  data=$(printf '%s\n' "${outputs[@]}" | jq -s '.') || return 1
+  if [[ $JSON_OUTPUT == true ]]; then jq '{sources:.}' <<< "$data"; else print_combined "$data"; fi
 }
 trap '[[ -z "$SPINNER_SERVICE_FILE" ]] || rm -f "$SPINNER_SERVICE_FILE"' EXIT
 entrypoint "$@"
