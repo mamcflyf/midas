@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-readonly MOTD_VERSION="1.3"
+readonly MOTD_VERSION="1.3.1"
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly CONFIG_FILE="/etc/dist-motd.conf"
 readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
@@ -1182,6 +1182,7 @@ show_services_info() {
 
 HEALTH_STEAL=N/A HEALTH_WAIT=N/A HEALTH_DISK=N/A HEALTH_FAILED=N/A HEALTH_OOM=N/A
 ALERTS=()
+FAILED_UNITS=()
 collect_health_sample() {
     local a b da db dev
     a=$(awk 'NR==1 {for(i=2;i<=9;i++) t+=$i; print t,$6,$9}' /proc/stat)
@@ -1194,10 +1195,15 @@ collect_health_sample() {
     HEALTH_DISK=$(LC_ALL=C awk -v a="$da" -v b="$db" 'BEGIN {split(a,x);split(b,y); if(a!="" && b!="" && y[1]>x[1] && y[2]>=x[2]) printf "%.1f",(y[2]-x[2])/(y[1]-x[1]); else print "N/A"}')
 }
 health_counts() {
-    local out
-    if out=$(timeout 2s systemctl --failed --no-legend --plain --no-pager 2>/dev/null); then HEALTH_FAILED=$(awk 'NF {n++} END {print n+0}' <<< "$out"); fi
+    local out units=""
+    if out=$(timeout 2s systemctl --failed --type=service --no-legend --plain --no-pager --full 2>/dev/null); then
+        units=$(awk '$1 ~ /\.service$/ {print $1}' <<< "$out")
+        HEALTH_FAILED=$(awk 'NF {n++} END {print n+0}' <<< "$units")
+    fi
     if out=$(timeout 2s journalctl -k -b -q --no-pager -o cat 2>/dev/null) && (( EUID == 0 )); then HEALTH_OOM=$(awk '/Out of memory: Killed process|Memory cgroup out of memory: Killed process/ {n++} END {print n+0}' <<< "$out"); fi
     printf '%s %s\n' "$HEALTH_FAILED" "$HEALTH_OOM"
+    [[ -z "$units" ]] || printf '%s\n' "$units"
+    return 0
 }
 health_row() {
     local label="$1" val="$2" suffix="$3" threshold="$4" color="$COLOR_GREEN"
@@ -1207,7 +1213,10 @@ health_row() {
 show_health() {
     [[ ${SHOW_HEALTH:-true} == true || ${SHOW_ATTENTION:-true} == true ]] || return 0
     collect_health_sample
-    read -r HEALTH_FAILED HEALTH_OOM <<< "$(cached_value health-counts 60 health_counts)"
+    local -a health_data=()
+    mapfile -t health_data < <(cached_value health-counts-v2 60 health_counts)
+    read -r HEALTH_FAILED HEALTH_OOM <<< "${health_data[0]:-N/A N/A}"
+    FAILED_UNITS=("${health_data[@]:1}")
     [[ ${SHOW_HEALTH:-true} == true ]] || return 0
 
     local steal_color="$COLOR_GREEN" wait_color="$COLOR_GREEN" steal="$HEALTH_STEAL" wait="$HEALTH_WAIT"
@@ -1256,7 +1265,7 @@ show_connectivity() {
 }
 show_attention() {
     [[ ${SHOW_ATTENTION:-true} == true ]] || return 0
-    local disk msg color
+    local disk msg color unit
     [[ -e /run/reboot-required || ${KERNEL_REBOOT:-false} == true ]] && ALERTS+=("Kernel/system reboot required")
     disk=$(df -P / 2>/dev/null | awk 'NR==2 {gsub(/%/,"",$5);print $5}')
     [[ "$disk" =~ ^[0-9]+$ ]] && (( disk >= 80 )) && { if (( disk >= 95 )); then ALERTS+=("Critical disk usage ($disk%)"); else ALERTS+=("High disk usage ($disk%)"); fi; }
@@ -1270,6 +1279,12 @@ show_attention() {
             'Critical disk usage'*|'Failed services'*|'OOM kills'*|Docker:*) color="$COLOR_RED" ;;
         esac
         system_status_line "$color" "$msg"
+        if [[ "$msg" == 'Failed services'* ]]; then
+            for unit in "${FAILED_UNITS[@]}"; do
+                printf '%b  ├─ %b%s%b\n' "$COLOR_MUTED" "$COLOR_VALUE" "$unit" "$RESET"
+            done
+            printf '%b  └─ Check: systemctl --failed%b\n' "$COLOR_MUTED" "$RESET"
+        fi
     done
 }
 
