@@ -956,46 +956,37 @@ is_ipv6_over_ipv4_service() {
 }
 
 spinner_start() {
-  local delay=0.1
-  local progress_label="${1:-}"
-  # shellcheck disable=SC1003
-  local spinstr='|/-\\'
-  local current_service
-
+  local progress_label="${1:-}" current_service line cols i=0
+  local -a frames=('⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏')
+  [[ -t 2 && -n ${TERM:-} && ${TERM:-} != dumb ]] || return 0
   spinner_running=true
-
   (
-    while $spinner_running; do
-      for ((i = 0; i < ${#spinstr}; i++)); do
-        current_service=""
-
-        if [[ -f "$SPINNER_SERVICE_FILE" ]]; then
-          current_service="$(cat "$SPINNER_SERVICE_FILE")"
-        fi
-
-        printf "\r\033[K%s %s %s" \
-          "$(color HEADER "${spinstr:$i:1}")" \
-          "$(color HEADER "Checking${progress_label:+ $progress_label}:")" \
-          "$(color SERVICE "$current_service")"
-
-        sleep $delay
-      done
+    while :; do
+      current_service=""
+      if [[ -f "$SPINNER_SERVICE_FILE" ]]; then
+        current_service=$(cat "$SPINNER_SERVICE_FILE" 2>/dev/null)
+      fi
+      current_service=${current_service//$'\n'/ }
+      current_service=${current_service//$'\r'/ }
+      cols=$(tput cols 2>/dev/null </dev/tty) || cols=80
+      [[ $cols =~ ^[0-9]+$ ]] && ((cols > 2)) || cols=80
+      line="${frames[i]} Checking${progress_label:+ $progress_label}: $current_service"
+      printf '\r\033[2K%s' "$(color HEADER "${line:0:cols-1}")" >&2
+      i=$(( (i+1) % ${#frames[@]} ))
+      sleep 0.12
     done
   ) &
-
   spinner_pid=$!
 }
 
 spinner_stop() {
   spinner_running=false
-
   if [[ -n "$spinner_pid" ]]; then
     kill "$spinner_pid" 2>/dev/null
     wait "$spinner_pid" 2>/dev/null
     spinner_pid=""
-    printf "\r\033[K"
+    printf '\r\033[2K' >&2
   fi
-
   if [[ -f "$SPINNER_SERVICE_FILE" ]]; then
     rm -f "$SPINNER_SERVICE_FILE"
     unset SPINNER_SERVICE_FILE
@@ -2601,6 +2592,14 @@ entrypoint() {
   fi
   local proxy_addr
   proxy_addr=$(ss -H -lntp 2>/dev/null | awk '/"psiphon"/ && $4 ~ /:1080$/ {print $4; exit}')
+  # Docker may expose the SOCKS listener without the psiphon process name.
+  if [[ -z "$proxy_addr" ]] && command -v docker >/dev/null 2>&1 &&
+     [[ $(docker inspect -f '{{.State.Running}}' vps-psiphon 2>/dev/null) == true ]]; then
+    if curl -4 -fsS --noproxy '' --proxy socks5h://172.17.0.1:1080 \
+        --connect-timeout 5 --max-time 12 https://api.ipify.org >/dev/null 2>&1; then
+      proxy_addr=172.17.0.1:1080
+    fi
+  fi
   if [[ -n "$proxy_addr" ]]; then
     [[ $proxy_addr != 0.0.0.0:1080 ]] || proxy_addr=127.0.0.1:1080
     result=$(collect_with_progress Psiphon "$proxy_addr" 4) || return 1
