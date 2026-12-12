@@ -721,7 +721,7 @@ format_value() {
   local value="$1"
   local not_available="$2"
 
-  if [[ "$value" == "$not_available" ]]; then
+  if [[ "$value" == "$not_available" || "$value" == "No IPv6" ]]; then
     color NULL "$value"
   else
     bold "$value"
@@ -956,10 +956,11 @@ is_ipv6_over_ipv4_service() {
 }
 
 spinner_start() {
-  local progress_label="${1:-}" current_service line cols i=0
+  local progress_label="${1:-}" current_service line cols i=0 progress_ip
   local -a frames=('⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏')
   [[ -t 2 && -n ${TERM:-} && ${TERM:-} != dumb ]] || return 0
   spinner_running=true
+  printf '\033[?25l' >&2
   (
     while :; do
       current_service=""
@@ -970,7 +971,11 @@ spinner_start() {
       current_service=${current_service//$'\r'/ }
       cols=$(tput cols 2>/dev/null </dev/tty) || cols=80
       [[ $cols =~ ^[0-9]+$ ]] && ((cols > 2)) || cols=80
-      line="${frames[i]} Checking${progress_label:+ $progress_label}: $current_service"
+      progress_ip=""
+      if [[ -n ${SPINNER_IP_FILE:-} && -f $SPINNER_IP_FILE ]]; then
+        progress_ip=$(cat "$SPINNER_IP_FILE" 2>/dev/null)
+      fi
+      line="${frames[i]} Checking${progress_label:+ $progress_label}${progress_ip:+ $progress_ip}: $current_service"
       printf '\r\033[2K%s' "$(color HEADER "${line:0:cols-1}")" >&2
       i=$(( (i+1) % ${#frames[@]} ))
       sleep 0.12
@@ -985,7 +990,10 @@ spinner_stop() {
     kill "$spinner_pid" 2>/dev/null
     wait "$spinner_pid" 2>/dev/null
     spinner_pid=""
-    printf '\r\033[2K' >&2
+    printf '\r\033[2K\033[?25h' >&2
+  fi
+  if [[ -n ${SPINNER_IP_FILE:-} ]]; then
+    rm -f "$SPINNER_IP_FILE"
   fi
   if [[ -f "$SPINNER_SERVICE_FILE" ]]; then
     rm -f "$SPINNER_SERVICE_FILE"
@@ -1225,6 +1233,47 @@ process_response() {
   process_json "$response" "$jq_filter"
 }
 
+# Classify only confirmed DNS NODATA, never DNS errors or timeouts.
+no_ipv6_dns() {
+  local host reply
+  command -v dig >/dev/null 2>&1 || return 1
+  for host in "$@"; do
+    reply=$(dig +time=2 +tries=1 +noall +comments +answer +authority AAAA "$host" 2>/dev/null) || return 1
+    grep -q 'status: NOERROR,' <<< "$reply" || return 1
+    grep -Eq '[[:space:]]AAAA[[:space:]]' <<< "$reply" && return 1
+    grep -Eq '[[:space:]]SOA[[:space:]]' <<< "$reply" || return 1
+  done
+  return 0
+}
+
+classify_ipv6_failure() {
+  local service="$1" result="$2" domain config
+  local -a hosts=()
+  case "$result" in ''|null|N/A) ;; *) printf '%s' "$result"; return;; esac
+  case "$service" in
+    DEEZER) hosts=(www.deezer.com);;
+    TIKTOK) hosts=(www.tiktok.com);;
+    OOKLA_SPEEDTEST) hosts=(www.speedtest.net);;
+    STEAM) hosts=(store.steampowered.com);;
+    EPIC) hosts=(www.epicgames.com);;
+    RIOT) hosts=(playvalorant.com www.riotgames.com);;
+    UBISOFT) hosts=(store.ubisoft.com);;
+    DISCORD) hosts=(discord.com);;
+    TWITCH) hosts=(gql.twitch.tv);;
+    *)
+      config=${PRIMARY_SERVICES[$service]:-}
+      if [[ -n "$config" && -z ${PRIMARY_SERVICES_CUSTOM_HANDLERS[$service]:-} ]] && ! is_ipv6_over_ipv4_service "$service"; then
+        IFS='|' read -r _ domain _ <<< "$config"
+        hosts=("$domain")
+      fi;;
+  esac
+  if [[ -z "$PROXY_ADDR" && ${#hosts[@]} -gt 0 ]] && no_ipv6_dns "${hosts[@]}"; then
+    printf 'No IPv6'
+  else
+    printf '%s' "$result"
+  fi
+}
+
 process_service() {
   local service="$1"
   local custom="${2:-false}"
@@ -1279,6 +1328,7 @@ process_service() {
         log "$LOG_INFO" "Checking $display_name via IPv6"
       fi
       ipv6_result=$(probe_service "$service" 6 "$EXTERNAL_IPV6")
+      ipv6_result=$(classify_ipv6_failure "$service" "$ipv6_result")
     fi
   fi
   
@@ -1317,6 +1367,7 @@ process_custom_service() {
   if [[ "$IPV4_ONLY" != true ]] && [[ "$IPV6_SUPPORTED" -eq 0 && -n "$EXTERNAL_IPV6" ]]; then
     log "$LOG_INFO" "Checking $display_name via IPv6"
     ipv6_result=$("$handler_func" 6)
+    ipv6_result=$(classify_ipv6_failure "$service" "$ipv6_result")
   else
     ipv6_result=""
   fi
@@ -2464,6 +2515,9 @@ collect_column() (
   check_ip_support 4; IPV4_SUPPORTED=$?
   check_ip_support 6; IPV6_SUPPORTED=$?
   get_external_ip
+  if [[ -n ${SPINNER_IP_FILE:-} ]]; then
+    printf "%s" "${EXTERNAL_IPV4:-$EXTERNAL_IPV6}" > "$SPINNER_IP_FILE"
+  fi
   if [[ -n "$EXTERNAL_IPV4$EXTERNAL_IPV6" ]]; then
     get_asn
     case "$GROUPS_TO_SHOW" in
@@ -2482,7 +2536,7 @@ print_combined_legend() {
   printf '\n%s\n' "$(color HEADER 'Legend')"
   printf '%s  %s' "$(color TABLE_HEADER "$(printf '%-6s' Code)")" "$(color TABLE_HEADER "$(printf '%-21s' Country)")"
   for label in "${labels[@]}"; do
-    printf '%s  ' "$(color TABLE_HEADER "$(printf '%-*s' "$((${#label}<6?6:${#label}+2))" "$label")")"
+    printf '%s  ' "$(color TABLE_HEADER "$(printf '%-*s' "$((${#label}<6?7:${#label}+2))" "$label")")"
   done
   printf '\n'
   while IFS='|' read -r -a cells; do
@@ -2494,7 +2548,7 @@ print_combined_legend() {
       if (( i == ${#labels[@]} - 1 )); then
         printf '%s' "${cells[i+1]:-}"
       else
-        printf '%-*s  ' "$(( ${#labels[i]} < 6 ? 6 : ${#labels[i]} + 2 ))" "${cells[i+1]:-}"
+        printf '%-*s  ' "$(( ${#labels[i]} < 6 ? 7 : ${#labels[i]} + 2 ))" "${cells[i+1]:-}"
       fi
     done
     printf '\n'
@@ -2520,7 +2574,7 @@ print_combined() {
     if (( first )); then
       printf '\n'
       printf '%s' "$(color TABLE_HEADER "$(printf '%-29s' Service)")"
-      for label in "${labels[@]}"; do printf '%s  ' "$(color TABLE_HEADER "$(printf '%-*s' "$((${#label}<6?6:${#label}+2))" "$label")")"; done
+      for label in "${labels[@]}"; do printf '%s  ' "$(color TABLE_HEADER "$(printf '%-*s' "$((${#label}<6?7:${#label}+2))" "$label")")"; done
       printf '\n'
       first=0
     fi
@@ -2530,11 +2584,13 @@ print_combined() {
       printf '%s' "$(color SERVICE "$(printf '%-29s' "$service")")"
       for ((i=1;i<=${#labels[@]};i++)); do
         val=$(jq -r --argjson i "$i" '.[$i]' <<< "$line")
-        padded=$(printf '%-*s' "$((${#labels[i-1]}<6?6:${#labels[i-1]}+2))" "$val")
-        if [[ $val == No && $service != "Google Search Captcha" ]]; then
+        padded=$(printf '%-*s' "$((${#labels[i-1]}<6?7:${#labels[i-1]}+2))" "$val")
+        if [[ $val == "No IPv6" ]]; then
+          printf '%s  ' "$(color NULL "$padded")"
+        elif [[ $val == No && $service != "Google Search Captcha" ]]; then
           printf '%s  ' "$(color ERROR "$padded")"
         else
-          printf '%s  ' "$(format_value "$padded" "$(printf '%-*s' "$((${#labels[i-1]}<6?6:${#labels[i-1]}+2))" 'N/A')")"
+          printf '%s  ' "$(format_value "$padded" "$(printf '%-*s' "$((${#labels[i-1]}<6?7:${#labels[i-1]}+2))" 'N/A')")"
         fi
       done
       printf '\n'
@@ -2551,11 +2607,11 @@ collect_with_progress() (
     SPINNER_SERVICE_FILE=$(mktemp "${TMPDIR:-/tmp}/ipregion_spinner_XXXXXX") || return 1
     trap 'spinner_stop >&2; exit 130' INT TERM
     trap 'spinner_stop >&2' EXIT
-    if [[ $label == WARP || $label == Psiphon ]]; then
-      spinner_start "$label" >&2
-    else
-      spinner_start "$label${addr:+ $(mask_text "$addr")}" >&2
+    SPINNER_IP_FILE="${SPINNER_SERVICE_FILE}.ip"
+    if [[ $label == IPv4* ]]; then
+      printf '%s' "$addr" > "$SPINNER_IP_FILE"
     fi
+    spinner_start "$label" >&2
     collect_column "$label" "$addr" "$family"
     rc=$?
     return "$rc"
