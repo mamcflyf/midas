@@ -1612,8 +1612,8 @@ print_legend() {
     local header_parts=()
     header_parts+=("$(color TABLE_HEADER 'Code')")
     header_parts+=("$(color TABLE_HEADER 'Country')")
-    $show_ipv4 && header_parts+=("$(color TABLE_HEADER '% IPv4')")
-    $show_ipv6 && header_parts+=("$(color TABLE_HEADER '% IPv6')")
+    $show_ipv4 && header_parts+=("$(color TABLE_HEADER 'IPv4')")
+    $show_ipv6 && header_parts+=("$(color TABLE_HEADER 'IPv6')")
 
     local header="${header_parts[0]}"
     for ((i=1; i<${#header_parts[@]}; i++)); do
@@ -2405,7 +2405,7 @@ print_combined_legend() {
   printf '\n%s\n' "$(color HEADER 'Legend')"
   printf '%s  %s' "$(color TABLE_HEADER "$(printf '%-6s' Code)")" "$(color TABLE_HEADER "$(printf '%-21s' Country)")"
   for label in "${labels[@]}"; do
-    printf '%s  ' "$(color TABLE_HEADER "% $label")"
+    printf '%s  ' "$(color TABLE_HEADER "$(printf '%-*s' "$((${#label}+2))" "$label")")"
   done
   printf '\n'
   while IFS='|' read -r -a cells; do
@@ -2443,7 +2443,7 @@ print_combined() {
     printf '\n%s\n' "$(color HEADER "$title")"
     if (( first )); then
       printf '%s' "$(color TABLE_HEADER "$(printf '%-29s' Service)")"
-      for label in "${labels[@]}"; do printf '%s  ' "$(color TABLE_HEADER "$label")"; done
+      for label in "${labels[@]}"; do printf '%s  ' "$(color TABLE_HEADER "$(printf '%-*s' "$((${#label}+2))" "$label")")"; done
       printf '\n'
       first=0
     fi
@@ -2452,11 +2452,11 @@ print_combined() {
       printf '%s' "$(color SERVICE "$(printf '%-29s' "$service")")"
       for ((i=1;i<=${#labels[@]};i++)); do
         val=$(jq -r --argjson i "$i" '.[$i]' <<< "$line")
-        padded=$(printf '%-*s' "${#labels[i-1]}" "$val")
+        padded=$(printf '%-*s' "$((${#labels[i-1]}+2))" "$val")
         if [[ $val == No && $service != "Google Search Captcha" ]]; then
           printf '%s  ' "$(color ERROR "$padded")"
         else
-          printf '%s  ' "$(format_value "$padded" "$(printf '%-*s' "${#labels[i-1]}" 'N/A')")"
+          printf '%s  ' "$(format_value "$padded" "$(printf '%-*s' "$((${#labels[i-1]}+2))" 'N/A')")"
         fi
       done
       printf '\n'
