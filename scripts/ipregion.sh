@@ -1002,6 +1002,25 @@ spinner_stop() {
   fi
 }
 
+# Keep network errors away from the interactive spinner.
+request_curl() {
+  if [[ "$VERBOSE" == true ]]; then
+    command curl "$@" --show-error
+  else
+    command curl "$@" --no-show-error 2>/dev/null
+  fi
+}
+
+timed_curl() {
+  local duration="$1"
+  shift
+  if [[ "$VERBOSE" == true ]]; then
+    timeout "$duration" curl "$@" --show-error
+  else
+    timeout "$duration" curl "$@" --no-show-error 2>/dev/null
+  fi
+}
+
 make_request() {
   local method="$1"
   local url="$2"
@@ -1076,7 +1095,7 @@ make_request() {
 
   curl_args+=("$url")
 
-  response_with_code=$(timeout "$CURL_TIMEOUT"s curl "${curl_args[@]}" $SELECTED_DOH_URL)
+  response_with_code=$(timed_curl "$CURL_TIMEOUT"s "${curl_args[@]}" $SELECTED_DOH_URL)
   local exit_status=$?
 
   if [[ $exit_status -eq 124 ]]; then
@@ -1758,7 +1777,7 @@ get_country_code() {
     local country="$1"
     local json
 
-    json=$(curl $SELECTED_DOH_URL --max-time 5 -s "https://restcountries.com/v3.1/all?fields=name,cca2")
+    json=$(request_curl $SELECTED_DOH_URL --max-time 5 -s "https://restcountries.com/v3.1/all?fields=name,cca2")
     if [[ -z "$json" ]] || ! grep -q '"name"' <<<"$json"; then
         echo ""
         return
@@ -1807,7 +1826,7 @@ lookup_google() {
 	  curl_args+=(--interface "$INTERFACE_NAME")
 	fi
 	
-    country=$(timeout "$CURL_TIMEOUT" curl $SELECTED_DOH_URL $curl_ip_flag -sL "${curl_args[@]}" 'https://play.google.com/'   -H 'accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7'   -H 'accept-language: en-US;q=0.9'   -H 'priority: u=0, i'   -H 'sec-ch-ua: "Chromium";v="131", "Not_A Brand";v="24", "Google Chrome";v="131"'   -H 'sec-ch-ua-mobile: ?0'   -H 'sec-ch-ua-platform: "Windows"'   -H 'sec-fetch-dest: document'   -H 'sec-fetch-mode: navigate'   -H 'sec-fetch-site: none'   -H 'sec-fetch-user: ?1'   -H 'upgrade-insecure-requests: 1' -H 'user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' | grep -oP '<div class="yVZQTb">\K[^<(]+')
+    country=$(timed_curl "$CURL_TIMEOUT" $SELECTED_DOH_URL $curl_ip_flag -sL "${curl_args[@]}" 'https://play.google.com/'   -H 'accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7'   -H 'accept-language: en-US;q=0.9'   -H 'priority: u=0, i'   -H 'sec-ch-ua: "Chromium";v="131", "Not_A Brand";v="24", "Google Chrome";v="131"'   -H 'sec-ch-ua-mobile: ?0'   -H 'sec-ch-ua-platform: "Windows"'   -H 'sec-fetch-dest: document'   -H 'sec-fetch-mode: navigate'   -H 'sec-fetch-site: none'   -H 'sec-fetch-user: ?1'   -H 'upgrade-insecure-requests: 1' -H 'user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' | grep -oP '<div class="yVZQTb">\K[^<(]+')
 
 	country=$(echo "$country" | xargs)  # убираем пробелы
 	if [[ -n "$country" ]]; then
@@ -2052,7 +2071,7 @@ lookup_bing() {
     curl_args+=(--interface "$INTERFACE_NAME")
   fi
 	  
-  local tmpresult=$(timeout "$CURL_TIMEOUT" curl $SELECTED_DOH_URL -sL $curl_ip_flag "${curl_args[@]}" "https://www.bing.com/search?q=cats" --user-agent "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36")
+  local tmpresult=$(timed_curl "$CURL_TIMEOUT" $SELECTED_DOH_URL -sL $curl_ip_flag "${curl_args[@]}" "https://www.bing.com/search?q=cats" --user-agent "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36")
   
   local isCN=$(echo "$tmpresult" | grep 'cn.bing.com')
   local region=$(echo "$tmpresult" | grep -woP 'Region\s{0,}:\s{0,}"\K[^"]+')
@@ -2064,7 +2083,7 @@ lookup_bing() {
   region="${region:0:2}"
   
   if [[ "$region" == "WW" ]]; then
-	tmpresult=$(timeout "$CURL_TIMEOUT" curl $SELECTED_DOH_URL -s "https://login.live.com" $curl_ip_flag "${curl_args[@]}" --user-agent "$USER_AGENT")
+	tmpresult=$(timed_curl "$CURL_TIMEOUT" $SELECTED_DOH_URL -s "https://login.live.com" $curl_ip_flag "${curl_args[@]}" --user-agent "$USER_AGENT")
 	region=$(echo "$tmpresult" | grep -oP '"sRequestCountry":"\K[^"]*' | head -n1)
   fi
 
@@ -2076,7 +2095,7 @@ lookup_spotify_signup() {
   local ip_version="$1"
   local response status is_country_launched available color_name
 
-  response=$(timeout "$CURL_TIMEOUT" curl $SELECTED_DOH_URL -s "https://spclient.wg.spotify.com/signup/public/v1/account/?validate=1&key=$SPOTIFY_API_KEY" $curl_ip_flag "${curl_args[@]}" \
+  response=$(timed_curl "$CURL_TIMEOUT" $SELECTED_DOH_URL -s "https://spclient.wg.spotify.com/signup/public/v1/account/?validate=1&key=$SPOTIFY_API_KEY" $curl_ip_flag "${curl_args[@]}" \
     --header "X-Client-Id: $SPOTIFY_CLIENT_ID" \
 	--user-agent "$USER_AGENT")
 
@@ -2115,7 +2134,7 @@ lookup_amazon_prime() {
     curl_args+=(--interface "$INTERFACE_NAME")
   fi
 	  
-  local tmpresult=$(timeout "$CURL_TIMEOUT" curl $SELECTED_DOH_URL -sL $curl_ip_flag "${curl_args[@]}" "https://www.primevideo.com" --user-agent "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36")
+  local tmpresult=$(timed_curl "$CURL_TIMEOUT" $SELECTED_DOH_URL -sL $curl_ip_flag "${curl_args[@]}" "https://www.primevideo.com" --user-agent "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36")
   
   local isBlocked=$(echo "$tmpresult" | grep -i 'isServiceRestricted')
   local region=$(echo "$tmpresult" | grep -woP '"currentTerritory":"\K[^"]+' | head -n 1)
@@ -2141,7 +2160,7 @@ service_reachability() {
   local -a args=(-s -L --max-redirs 8 --proto-redir '=https' -o /dev/null -w '%{http_code}' --connect-timeout "$CURL_TIMEOUT" --max-time "$CURL_TIMEOUT" -"$version" -A "$USER_AGENT")
   [[ -n "$INTERFACE_NAME" ]] && args+=(--interface "$INTERFACE_NAME")
   [[ -n "$PROXY_ADDR" ]] && args+=(--proxy "socks5://$PROXY_ADDR")
-  if ! code=$(curl "${args[@]}" $SELECTED_DOH_URL "$url"); then
+  if ! code=$(request_curl "${args[@]}" $SELECTED_DOH_URL "$url"); then
     log "$LOG_INFO" "$url: request failed (HTTP ${code:-000})"
     echo 'N/A'
     return
@@ -2175,7 +2194,11 @@ service_geo_headers() {
   local -a args=(-sS -D - -o /dev/null --connect-timeout "$CURL_TIMEOUT" --max-time "$CURL_TIMEOUT" -"$version" -A "$USER_AGENT")
   [[ -n "$INTERFACE_NAME" ]] && args+=(--interface "$INTERFACE_NAME")
   [[ -n "$PROXY_ADDR" ]] && args+=(--proxy "socks5://$PROXY_ADDR")
-  curl "${args[@]}" $SELECTED_DOH_URL "$url"
+  if [[ "$VERBOSE" == true ]]; then
+    request_curl "${args[@]}" $SELECTED_DOH_URL "$url"
+  else
+    request_curl "${args[@]}" $SELECTED_DOH_URL "$url" 2>/dev/null
+  fi
 }
 lookup_ea() {
   local headers country
@@ -2238,7 +2261,7 @@ lookup_steam() {
   [[ -n "$INTERFACE_NAME" ]] && curl_args+=(--interface "$INTERFACE_NAME")
 
   local tmpresult
-  tmpresult=$(timeout "$CURL_TIMEOUT" curl $SELECTED_DOH_URL -sI "https://store.steampowered.com" $curl_ip_flag "${curl_args[@]}" \
+  tmpresult=$(timed_curl "$CURL_TIMEOUT" $SELECTED_DOH_URL -sI "https://store.steampowered.com" $curl_ip_flag "${curl_args[@]}" \
     --user-agent "$USER_AGENT")
 
   echo "$tmpresult" | grep -oP 'steamCountry=\K[^%;]*'
@@ -2314,7 +2337,7 @@ lookup_playstation() {
   [[ -n "$INTERFACE_NAME" ]] && curl_args+=(--interface "$INTERFACE_NAME")
 
   local tmpresult
-  tmpresult=$(timeout "$CURL_TIMEOUT" curl $SELECTED_DOH_URL -sI "https://www.playstation.com" $curl_ip_flag "${curl_args[@]}" \
+  tmpresult=$(timed_curl "$CURL_TIMEOUT" $SELECTED_DOH_URL -sI "https://www.playstation.com" $curl_ip_flag "${curl_args[@]}" \
     --user-agent "$USER_AGENT")
 
   echo "$tmpresult" | grep -i 'Set-Cookie: country=' | head -n1 | sed 's/.*country=\([A-Z]*\).*/\1/'
@@ -2337,7 +2360,7 @@ check_doh() {
     for entry in "${resolvers[@]}"; do
         IFS="|" read -r name doh_url test_url <<<"$entry"
 
-        if curl "${curl_opts[@]}" --doh-url "$doh_url" "https://$test_domain/" 2>/dev/null; then
+        if request_curl "${curl_opts[@]}" --doh-url "$doh_url" "https://$test_domain/" 2>/dev/null; then
             SELECTED_DOH_URL="--doh-url ${doh_url}"
             return 0
         fi
