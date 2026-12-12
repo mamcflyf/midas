@@ -2536,35 +2536,42 @@ collect_column() (
 )
 
 print_combined_legend() {
-  local data="$1" code country val label i
-  local -a labels cells
-  mapfile -t labels < <(jq -r '.[].label' <<< "$data")
+  local data="$1" summary row label code n total pct width=29 country cell i
+  local -a codes labels rows widths
+  summary=$(jq -c '[.[] | .label as $label | [.results | (.primary[]?, .custom[]?, .gaming[]?) | select(.service != "Ubisoft") | (.ipv4 // .ipv6 // "") | select(type=="string" and test("^[A-Z]{2}$") and . != "EU")] as $a | {label:$label,total:($a|length),counts:($a|group_by(.)|map({code:.[0],n:length}))}]' <<< "$data") || return 1
+  mapfile -t codes < <(jq -r '[.[].counts[]] | group_by(.code) | map({code:.[0].code,n:(map(.n)|add)}) | sort_by(-.n,.code) | .[].code' <<< "$summary")
+  mapfile -t labels < <(jq -r '.[].label' <<< "$summary")
+  mapfile -t rows < <(jq -c '.[]' <<< "$summary")
+  for code in "${codes[@]}"; do
+    country="$code ${COUNTRY_NAMES[$code]:-Unknown}"
+    (( ${#country}+2 > width )) && width=$((${#country}+2))
+  done
   printf '\n%s\n' "$(color HEADER 'Legend')"
-  printf '%s  %s' "$(color TABLE_HEADER "$(printf '%-6s' Code)")" "$(color TABLE_HEADER "$(printf '%-21s' Country)")"
+  printf '%s' "$(color TABLE_HEADER "$(printf '%-*s' "$width" Country)")"
   for label in "${labels[@]}"; do
-    printf '%s  ' "$(color TABLE_HEADER "$(printf '%-*s' "$((${#label}<6?7:${#label}+2))" "$label")")"
+    i=$((${#label}<6?7:${#label}+2))
+    widths+=("$i")
+    printf '%s  ' "$(color TABLE_HEADER "$(printf '%-*s' "$i" "$label")")"
   done
   printf '\n'
-  while IFS='|' read -r -a cells; do
-    code=${cells[0]}
-    [[ -n "$code" ]] || continue
-    country=${COUNTRY_NAMES[$code]:-Unknown}
-    printf '%s  %-21s' "$(color SERVICE "$(printf '%-6s' "$code")")" "$country"
-    for ((i=0;i<${#labels[@]};i++)); do
-      if (( i == ${#labels[@]} - 1 )); then
-        printf '%s' "${cells[i+1]:-}"
+  for code in "${codes[@]}"; do
+    country="$code ${COUNTRY_NAMES[$code]:-Unknown}"
+    printf '%s' "$(color SERVICE "$(printf '%-*s' "$width" "$country")")"
+    for i in "${!rows[@]}"; do
+      row=${rows[i]}
+      total=$(jq -r '.total' <<< "$row")
+      n=$(jq -r --arg c "$code" '[.counts[] | select(.code==$c) | .n][0] // 0' <<< "$row")
+      if (( total > 0 && n > 0 )); then
+        pct=$(((n*100+total/2)/total))
+        printf '%s  ' "$(color TABLE_VALUE "$(printf '%-*s' "${widths[i]}" "$pct%")")"
       else
-        printf '%-*s  ' "$(( ${#labels[i]} < 6 ? 7 : ${#labels[i]} + 2 ))" "${cells[i+1]:-}"
+        cell='—'
+        (( total == 0 )) && cell='N/A'
+        printf '%s  ' "$(color NULL "$(printf '%-*s' "${widths[i]}" "$cell")")"
       fi
     done
     printf '\n'
-  done < <(jq -r '
-    map([.results | (.primary[]?, .custom[]?, .gaming[]?) | select(.service != "Ubisoft") | (.ipv4 // .ipv6 // "") | select(type=="string" and test("^[A-Z]{2}$") and . != "EU")]) as $cols
-    | ($cols | flatten | unique) as $codes
-    | [$codes[] as $c | {code:$c, p:[$cols[] | . as $a | if length==0 then 0 else ((map(select(.==$c))|length)*100/($a|length)|round) end]}]
-    | sort_by([(.p[] | - .), .code])[]
-    | [.code, (.p[] | if .==0 then "" else "\(.)%" end)] | join("|")
-  ' <<< "$data")
+  done
 }
 
 print_combined() {
