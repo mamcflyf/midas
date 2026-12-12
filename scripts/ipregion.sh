@@ -2399,21 +2399,27 @@ collect_column() (
 )
 
 print_combined_legend() {
-  local data="$1" code country val label
+  local data="$1" code country val label i
   local -a labels cells
   mapfile -t labels < <(jq -r '.[].label' <<< "$data")
   printf '\n%s\n\n' "$(color HEADER 'Legend')"
-  printf '%s  %s' "$(color TABLE_HEADER "$(printf '%-8s' Code)")" "$(color TABLE_HEADER "$(printf '%-30s' Country)")"
+  printf '%s  %s' "$(color TABLE_HEADER "$(printf '%-6s' Code)")" "$(color TABLE_HEADER "$(printf '%-32s' Country)")"
   for label in "${labels[@]}"; do
-    printf '  %s' "$(color TABLE_HEADER "$(printf '%-16s' "% $label")")"
+    printf '  %s' "$(color TABLE_HEADER "% $label")"
   done
   printf '\n'
   while IFS='|' read -r -a cells; do
     code=${cells[0]}
     [[ -n "$code" ]] || continue
     country=${COUNTRY_NAMES[$code]:-Unknown}
-    printf '%s  %-30s' "$(color SERVICE "$(printf '%-8s' "$code")")" "$country"
-    for val in "${cells[@]:1}"; do printf '  %-16s' "$val"; done
+    printf '%s  %-32s' "$(color SERVICE "$(printf '%-6s' "$code")")" "$country"
+    for ((i=0;i<${#labels[@]};i++)); do
+      if (( i == ${#labels[@]} - 1 )); then
+        printf '  %s' "${cells[i+1]:-}"
+      else
+        printf '  %-*s' "$(( ${#labels[i]} + 2 ))" "${cells[i+1]:-}"
+      fi
+    done
     printf '\n'
   done < <(jq -r '
     map([.results | (.primary[]?, .custom[]?, .gaming[]?) | (.ipv4 // .ipv6 // "") | select(type=="string" and test("^[A-Z]{2}$"))]) as $cols
@@ -2436,13 +2442,13 @@ print_combined() {
     case $group in custom) title='Popular services';; gaming) title='Game Services';; primary) title='GeoIP services';; cdn) title='CDN services';; esac
     printf '\n%s\n' "$(color HEADER "$title")"
     printf '%s' "$(color TABLE_HEADER "$(printf '%-29s' Service)")"
-    for label in "${labels[@]}"; do printf '%s' "$(color TABLE_HEADER "$(printf '%-19s' "$label")")"; done
+    for label in "${labels[@]}"; do printf '%s  ' "$(color TABLE_HEADER "$label")"; done
     printf '\n'
     while IFS= read -r line; do
       printf '%s' "$(color SERVICE "$(printf '%-29s' "$(jq -r '.[0]' <<< "$line")")")"
       for ((i=1;i<=${#labels[@]};i++)); do
         val=$(jq -r --argjson i "$i" '.[$i]' <<< "$line")
-        printf '%s' "$(format_value "$(printf '%-19s' "$val")" 'N/A                ')"
+        printf '%s  ' "$(format_value "$(printf '%-*s' "${#labels[i-1]}" "$val")" "$(printf '%-*s' "${#labels[i-1]}" 'N/A')")"
       done
       printf '\n'
     done < <(jq -c --arg g "$group" '. as $cols | ([.[] | .results[$g][]?.service] | reduce .[] as $s ([]; if index($s) then . else .+[$s] end))[] as $s | [$s, ($cols[] | ([.results[$g][]? | select(.service==$s) | (.ipv4 // .ipv6 // "N/A")][0] // "N/A") | if .=="null" or .=="" then "N/A" else . end)]' <<< "$data")
