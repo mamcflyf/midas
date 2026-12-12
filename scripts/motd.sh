@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-readonly MOTD_VERSION="1.2.14"
+readonly MOTD_VERSION="1.2.15"
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly CONFIG_FILE="/etc/dist-motd.conf"
 readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
@@ -911,7 +911,7 @@ show_firewall_info() {
                             gsub(/[[:cntrl:]]/,"",note)
                             printf "%s%c%s%c%s%c%s%c%s\n",dst,31,act,31,src,31,note,31,fam
                         }')
-                    local port_width=4 comment_width=7 suffix display_action color access
+                    local port_width=4 comment_width=20 suffix display_action color access
                     if (( ${#ports[@]} == 0 )); then
                         printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Rules:" "None"
                     else
@@ -919,7 +919,7 @@ show_firewall_info() {
                             (( ${#ports[i]} > port_width )) && port_width=${#ports[i]}
                             (( ${#comments[i]} > comment_width )) && comment_width=${#comments[i]}
                         done
-                        printf "${COLOR_LABEL}%-*s  %-*s  %s${RESET}\n" "$port_width" Port "$comment_width" Service Access
+                        printf "${COLOR_LABEL}%-*s  %-*s  %s${RESET}\n" "$comment_width" Service "$port_width" Port Access
                         for i in "${!ports[@]}"; do
                             port=${ports[i]}; comment=${comments[i]}; source=${sources[i]}; action=${actions[i]}
                             access=$source; [[ "$source" == Anywhere ]] && access=Any
@@ -933,7 +933,7 @@ show_firewall_info() {
                                 DENY*|REJECT*) color=$COLOR_RED; display_action=" $action" ;;
                                 *) color=$COLOR_YELLOW; display_action=" $action" ;;
                             esac
-                            printf "${COLOR_VALUE}%-*s${RESET}  ${COLOR_MUTED}%-*s${RESET}  ${COLOR_VALUE}%s${RESET}${COLOR_MUTED}%s${RESET}${color}%s${RESET}\n" "$port_width" "$port" "$comment_width" "$comment" "$access" "$suffix" "$display_action"
+                            printf "${COLOR_MUTED}%-*s${RESET}  ${COLOR_VALUE}%-*s${RESET}  ${COLOR_VALUE}%s${RESET}${COLOR_MUTED}%s${RESET}${color}%s${RESET}\n" "$comment_width" "$comment" "$port_width" "$port" "$access" "$suffix" "$display_action"
                         done
                     fi
                 fi
