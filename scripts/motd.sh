@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-readonly MOTD_VERSION="1.2.9"
+readonly MOTD_VERSION="1.2.10"
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly CONFIG_FILE="/etc/dist-motd.conf"
 readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
@@ -561,7 +561,7 @@ kernel_status() {
 }
 
 show_os_info() {
-    local os_info="Unknown" distro="" version="" codename="" brand_color="$COLOR_VALUE" muted
+    local os_info="Unknown" distro="" version="" codename="" muted
     local ID="" NAME="" VERSION_ID="" VERSION_CODENAME="" PRETTY_NAME="" VERSION="" UBUNTU_CODENAME=""
     if [[ -r /etc/os-release ]]; then
         . /etc/os-release
@@ -578,7 +578,6 @@ show_os_info() {
         debian)
             distro=Debian; version="$VERSION_ID"
             codename="${VERSION_CODENAME^}"
-            brand_color='\e[38;5;161m'
             ;;
         ubuntu)
             distro=Ubuntu; version="$VERSION_ID"
@@ -586,12 +585,11 @@ show_os_info() {
             codename="${VERSION_CODENAME:-$UBUNTU_CODENAME}"
             if [[ "$VERSION" =~ \(([^()]*)\) ]]; then codename="${BASH_REMATCH[1]}"; fi
             codename="${codename^}"
-            brand_color='\e[38;5;166m'
             ;;
     esac
     printf "${COLOR_LABEL}%-22s${RESET}" 'OS:'
     if [[ -n "$distro" && -n "$version" ]]; then
-        printf "${brand_color}%s${COLOR_VALUE} %s" "$distro" "$version"
+        printf "${COLOR_VALUE}%s %s" "$distro" "$version"
         [[ -z "$codename" ]] || printf " ${muted}(%s)" "$codename"
         printf "${RESET}\n"
     else
