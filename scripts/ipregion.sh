@@ -971,6 +971,9 @@ spinner_start() {
       current_service=${current_service//$'\r'/ }
       cols=$(tput cols 2>/dev/null </dev/tty) || cols=80
       [[ $cols =~ ^[0-9]+$ ]] && ((cols > 2)) || cols=80
+      if [[ -n ${SPINNER_LABEL_FILE:-} && -f $SPINNER_LABEL_FILE ]]; then
+        progress_label=$(cat "$SPINNER_LABEL_FILE" 2>/dev/null)
+      fi
       progress_ip=""
       if [[ -n ${SPINNER_IP_FILE:-} && -f $SPINNER_IP_FILE ]]; then
         progress_ip=$(cat "$SPINNER_IP_FILE" 2>/dev/null)
@@ -994,6 +997,9 @@ spinner_stop() {
   fi
   if [[ -n ${SPINNER_IP_FILE:-} ]]; then
     rm -f "$SPINNER_IP_FILE"
+  fi
+  if [[ -n ${SPINNER_LABEL_FILE:-} ]]; then
+    rm -f "$SPINNER_LABEL_FILE"
   fi
   if [[ -f "$SPINNER_SERVICE_FILE" ]]; then
     rm -f "$SPINNER_SERVICE_FILE"
@@ -2602,19 +2608,14 @@ print_combined() {
 }
 
 collect_with_progress() (
-  local label="$1" addr="$2" family="$3" rc
-  if [[ $JSON_OUTPUT != true && $VERBOSE != true && -t 2 ]]; then
-    SPINNER_SERVICE_FILE=$(mktemp "${TMPDIR:-/tmp}/ipregion_spinner_XXXXXX") || return 1
-    trap 'spinner_stop >&2; exit 130' INT TERM
-    trap 'spinner_stop >&2' EXIT
-    SPINNER_IP_FILE="${SPINNER_SERVICE_FILE}.ip"
+  local label="$1" addr="$2" family="$3"
+  if [[ -n ${SPINNER_LABEL_FILE:-} ]]; then
+    printf '%s' 'Detecting external IP' > "$SPINNER_SERVICE_FILE"
+    : > "$SPINNER_IP_FILE"
+    printf '%s' "$label" > "$SPINNER_LABEL_FILE"
     if [[ $label == IPv4* ]]; then
       printf '%s' "$addr" > "$SPINNER_IP_FILE"
     fi
-    spinner_start "$label" >&2
-    collect_column "$label" "$addr" "$family"
-    rc=$?
-    return "$rc"
   fi
   collect_column "$label" "$addr" "$family"
 )
@@ -2633,6 +2634,17 @@ entrypoint() {
     public_ipv4 "$addr" && addresses+=("$addr")
   done < <(ip -o -4 addr show scope global 2>/dev/null | awk '{split($4,a,"/"); if (!seen[a[1]]++) print a[1]}')
   ((${#addresses[@]})) || addresses=("")
+  if [[ $JSON_OUTPUT != true && $VERBOSE != true && -t 2 && -n ${TERM:-} && ${TERM:-} != dumb ]]; then
+    SPINNER_LABEL_FILE="${SPINNER_SERVICE_FILE}.label"
+    SPINNER_IP_FILE="${SPINNER_SERVICE_FILE}.ip"
+    printf '%s' IPv4 > "$SPINNER_LABEL_FILE"
+    printf '%s' 'Detecting external IP' > "$SPINNER_SERVICE_FILE"
+    : > "$SPINNER_IP_FILE"
+    trap 'spinner_stop' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    spinner_start
+  fi
   for addr in "${addresses[@]}"; do
     ((n+=1)); label=IPv4; ((n==1)) || label="IPv4 #$n"
     result=$(collect_with_progress "$label" "$addr" 4) || return 1
@@ -2662,6 +2674,7 @@ entrypoint() {
     outputs+=("$result")
   fi
   data=$(printf '%s\n' "${outputs[@]}" | jq -s '.') || return 1
+  if [[ -n ${SPINNER_LABEL_FILE:-} ]]; then spinner_stop; fi
   if [[ $JSON_OUTPUT == true ]]; then jq '{sources:.}' <<< "$data" | mask_json; else clear_interactive_screen; print_combined "$data"; fi
 }
 trap '[[ -z "$SPINNER_SERVICE_FILE" ]] || rm -f "$SPINNER_SERVICE_FILE"' EXIT
