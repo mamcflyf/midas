@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-readonly MOTD_VERSION="1.2.11"
+readonly MOTD_VERSION="1.2.12"
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly CONFIG_FILE="/etc/dist-motd.conf"
 readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
@@ -912,11 +912,18 @@ show_firewall_info() {
                             printf "%s%c%s%c%s%c%s%c%s\n",dst,31,act,31,src,31,note,31,fam
                         }')
                     local printed=false heading color suffix display_action comment_width=0 port_width=0
-                    for i in "${!ports[@]}"; do
-                        (( ${#ports[i]} > port_width )) && port_width=${#ports[i]}
-                        (( ${#comments[i]} > comment_width )) && comment_width=${#comments[i]}
-                    done
                     for section in Public Restricted Blocked Other; do
+                        port_width=0; comment_width=0
+                        for i in "${!ports[@]}"; do
+                            case "${actions[i]}" in
+                                DENY|REJECT) key=Blocked ;;
+                                ALLOW|LIMIT) if [[ "${sources[i]}" == Anywhere ]]; then key=Public; else key=Restricted; fi ;;
+                                *) key=Other ;;
+                            esac
+                            [[ "$key" == "$section" ]] || continue
+                            (( ${#ports[i]} > port_width )) && port_width=${#ports[i]}
+                            (( ${#comments[i]} > comment_width )) && comment_width=${#comments[i]}
+                        done
                         heading=false
                         for i in "${!ports[@]}"; do
                             action=${actions[i]}; source=${sources[i]}; port=${ports[i]}; comment=${comments[i]}
@@ -929,7 +936,12 @@ show_firewall_info() {
                             if [[ "$heading" == false ]]; then
                                 printf "${COLOR_LABEL}%s:${RESET}\n" "$section"; heading=true; printed=true
                             fi
-                            suffix=""; [[ ${families[i]} == both ]] || suffix=" (IPv${families[i]})"
+                            suffix=""
+                            if [[ ${families[i]} != both ]]; then
+                                if [[ "$source" == Anywhere || "$source" != *:* && ! "$source" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(/[0-9]+)?$ ]]; then
+                                    suffix=" (IPv${families[i]})"
+                                fi
+                            fi
                             color=$COLOR_VALUE; display_action=""
                             case "$action" in
                                 ALLOW) ;;
