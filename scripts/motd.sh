@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-readonly MOTD_VERSION="1.2.3"
+readonly MOTD_VERSION="1.2.4"
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly CONFIG_FILE="/etc/dist-motd.conf"
 readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
@@ -738,7 +738,7 @@ show_cpu_info() {
                 load_value="${load_values[i]}"
                 load_color="$COLOR_VALUE"
                 if [[ "$vcpu" =~ ^[1-9][0-9]*$ && "$load_value" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
-                    load_ratio=$(LC_ALL=C awk -v load="$load_value" -v cores="$vcpu" 'BEGIN {if (load >= cores) print "red"; else if (load >= cores * 0.7) print "yellow"; else print "green"}')
+                    load_ratio=$(LC_ALL=C awk -v load_value="$load_value" -v cores="$vcpu" 'BEGIN {if (load_value >= cores) print "red"; else if (load_value >= cores * 0.7) print "yellow"; else print "green"}')
                     case "$load_ratio" in
                         red) load_color="$COLOR_RED" ;;
                         yellow) load_color="$COLOR_YELLOW" ;;
