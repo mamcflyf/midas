@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-readonly MOTD_VERSION="1.2.22"
+readonly MOTD_VERSION="1.2.23"
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly CONFIG_FILE="/etc/dist-motd.conf"
 readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
@@ -497,12 +497,12 @@ show_logo() {
         local width=76 line="" i
         (( CONTENT_COLS < width )) && width=$CONTENT_COLS
         for ((i=0; i<width; i++)); do line+="─"; done
-        printf '%b%s%b\n\n' "${COLOR_SEPARATOR}" "$line" "${RESET}"
+        printf '%b%s%b\n' "${COLOR_SEPARATOR}" "$line" "${RESET}"
     fi
 }
 
 show_session_info() {
-    echo -e "${COLOR_TITLE}• Session Details${RESET}"
+    echo -e "${COLOR_TITLE}• System${RESET}"
 
     local real_user
     real_user=$(safe_cmd /usr/bin/logname)
@@ -648,7 +648,7 @@ show_os_info() {
 }
 
 show_system_info() {
-    echo -e "\n${COLOR_TITLE}• System Details${RESET}"
+
     
     if [[ -n "${SERVER_LABEL:-}" ]]; then
         printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Server name:" "$SERVER_LABEL"
@@ -666,7 +666,7 @@ show_system_info() {
 }
 
 show_network_details() {
-    echo -e "\n${COLOR_TITLE}• Network Details${RESET}"
+    echo -e "\n${COLOR_TITLE}• Network${RESET}"
     if [[ "${SHOW_HOSTING:-true}" == "true" ]]; then
         show_hosting_info
     fi
@@ -724,9 +724,11 @@ show_hosting_info() {
         fi
     fi
     name="${HOSTING_NAME:-$name}"
-    printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Hosting:" "$name"
-    if [[ -n "$asn" ]]; then
-        printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "ASN:" "$asn"
+    if [[ -n "$asn" ]] && (( 22 + ${#name} + 3 + ${#asn} <= CONTENT_COLS )); then
+        printf '%b%-22s%b%s%b | %b%s%b\n' "$COLOR_LABEL" Hosting: "$COLOR_VALUE" "$name" "$COLOR_LABEL" "$COLOR_VALUE" "$asn" "$RESET"
+    else
+        printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Hosting:" "$name"
+        [[ -z "$asn" ]] || printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "ASN:" "$asn"
     fi
 }
 
@@ -765,7 +767,7 @@ resolve_virtual_cpu() {
 
 show_cpu_info() {
     if [[ "${SHOW_CPU}" = "true" ]]; then
-        echo -e "\n${COLOR_TITLE}• CPU${RESET}"
+
         
         local cpu_model="" vendor family model virt resolved
         if [[ -f "/proc/cpuinfo" ]]; then
@@ -839,7 +841,7 @@ show_cpu_info() {
 
 show_memory_info() {
     if [[ "${SHOW_MEM}" = "true" ]]; then
-        echo -e "\n${COLOR_TITLE}• RAM & Disk${RESET}"
+
         
         if [[ -x "${FREE}" ]]; then
             local mem_total mem_used mem_total_mb mem_used_mb
@@ -912,8 +914,12 @@ show_network_info() {
             tx_hr=$(human_readable "${tx_bytes}")
             
             printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Interface:" "${net_iface}"
-            printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Received:" "${rx_hr}"
-            printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Transmitted:" "${tx_hr}"
+            if (( 22 + ${#rx_hr} + ${#tx_hr} + 7 <= CONTENT_COLS )); then
+                printf '%b%-22s%b↓ %s / ↑ %s%b\n' "$COLOR_LABEL" Traffic: "$COLOR_VALUE" "$rx_hr" "$tx_hr" "$RESET"
+            else
+                printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Received:" "$rx_hr"
+                printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Transmitted:" "$tx_hr"
+            fi
         else
             printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Network:" "Interface not found"
         fi
@@ -922,18 +928,18 @@ show_network_info() {
 
 show_firewall_info() {
     if [[ "${SHOW_FIREWALL}" = "true" ]]; then
-        echo -e "\n${COLOR_TITLE}• Firewall${RESET}"
+
         
         local ufw_bin="/usr/sbin/ufw"
         if [[ -x "${ufw_bin}" ]]; then
             local status rules_output
             if ! rules_output=$(LC_ALL=C timeout 3s "${ufw_bin}" status 2>/dev/null); then
-                printf "${COLOR_LABEL}%-22s${COLOR_YELLOW}%s${RESET}\n" "UFW Status:" "N/A"; return
+                printf '\n%b%-22s%b● N/A%b\n' "$COLOR_TITLE" "• Firewall" "$COLOR_YELLOW" "$RESET"; return
             fi
             status=$(awk 'NR==1 {print $2}' <<< "$rules_output")
             
             if [[ "${status}" = "active" ]]; then
-                printf "${COLOR_LABEL}%-22s${COLOR_GREEN}%s${RESET}\n" "UFW Status:" "${status}"
+                printf '\n%b%-22s%b● %s%b\n' "$COLOR_TITLE" "• Firewall" "$COLOR_GREEN" "$status" "$RESET"
                 
                 if [[ "${SHOW_FIREWALL_RULES}" = "true" ]]; then
                     local port action source comment family i duplicate
@@ -1003,27 +1009,25 @@ show_firewall_info() {
                     fi
                 fi
             else
-                printf "${COLOR_LABEL}%-22s${COLOR_RED}%s${RESET}\n" "UFW Status:" "${status:-inactive}"
+                printf '\n%b%-22s%b● %s%b\n' "$COLOR_TITLE" "• Firewall" "$COLOR_RED" "${status:-inactive}" "$RESET"
             fi
         else
-            printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "UFW:" "not installed"
+            printf '\n%b%-22s%b%s%b\n' "$COLOR_TITLE" "• Firewall" "$COLOR_VALUE" "not installed" "$RESET"
         fi
     fi
 }
 
 show_docker_info() {
     if [[ "${SHOW_DOCKER}" == "true" ]] && [[ -x "${DOCKER}" ]]; then
-        echo -e "\n${COLOR_TITLE}• Docker${RESET}"
-
         if [[ "${SHOW_DOCKER_STATUS}" != "true" ]] && [[ "${SHOW_DOCKER_RUNNING_LIST}" != "true" ]]; then
-            printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Docker:" "info disabled by configuration"
+            printf '\n%b• Docker%b\n' "$COLOR_TITLE" "$RESET"
             return
         fi
 
         local runningnamesoutput docker_output name state
         local runningcount=0 totalcount=0
         if ! docker_output=$(timeout 3s "${DOCKER}" ps -a --format '{{.Names}} {{.State}}' 2>/dev/null); then
-            printf "${COLOR_LABEL}%-22s${COLOR_YELLOW}%s${RESET}\n" "Containers:" "N/A"; return
+            printf '\n%b%-22s%bN/A%b\n' "$COLOR_TITLE" "• Docker" "$COLOR_YELLOW" "$RESET"; return
         fi
         runningnamesoutput=""
         while read -r name state; do
@@ -1037,7 +1041,9 @@ show_docker_info() {
         done <<< "$docker_output"
 
         if [[ "${SHOW_DOCKER_STATUS}" == "true" ]]; then
-            printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Containers:" "${runningcount} / ${totalcount}"
+            printf '\n%b%-22s%b%s / %s%b\n' "$COLOR_TITLE" "• Docker" "$COLOR_VALUE" "$runningcount" "$totalcount" "$RESET"
+        else
+            printf '\n%b• Docker%b\n' "$COLOR_TITLE" "$RESET"
         fi
 
         if [[ "${SHOW_DOCKER_RUNNING_LIST}" == "true" ]] && [[ "${runningcount}" -gt 0 ]] && [[ "${runningnamesoutput}" != "N/A" ]]; then
@@ -1206,10 +1212,12 @@ show_health() {
     collect_health_sample
     read -r HEALTH_FAILED HEALTH_OOM <<< "$(cached_value health-counts 60 health_counts)"
     [[ ${SHOW_HEALTH:-true} == true ]] || return 0
-    printf '\n%b• Server Health%b\n' "$COLOR_TITLE" "$RESET"
-    health_row 'CPU steal:' "$HEALTH_STEAL" '%' 10
-    health_row 'I/O wait:' "$HEALTH_WAIT" '%' 10
-    health_row 'Disk latency:' "$HEALTH_DISK" ' ms' 20
+
+    local steal_color="$COLOR_GREEN" wait_color="$COLOR_GREEN" steal="$HEALTH_STEAL" wait="$HEALTH_WAIT"
+    if [[ "$steal" == N/A ]]; then steal_color="$COLOR_MUTED"; else LC_ALL=C awk -v v="$steal" 'BEGIN {exit !(v>=10)}' && steal_color="$COLOR_YELLOW"; steal+='%'; fi
+    if [[ "$wait" == N/A ]]; then wait_color="$COLOR_MUTED"; else LC_ALL=C awk -v v="$wait" 'BEGIN {exit !(v>=10)}' && wait_color="$COLOR_YELLOW"; wait+='%'; fi
+    printf '%b%-22s%b%s%b / %b%s%b\n' "$COLOR_LABEL" 'Steal / I/O wait:' "$steal_color" "$steal" "$COLOR_VALUE" "$wait_color" "$wait" "$RESET"
+    [[ "$HEALTH_DISK" == N/A ]] || health_row 'Disk latency:' "$HEALTH_DISK" ' ms' 20
     printf '%b%-22s%b%s / %s%b\n' "$COLOR_LABEL" 'Failed / OOM:' "$COLOR_VALUE" "${HEALTH_FAILED:-N/A}" "${HEALTH_OOM:-N/A}" "$RESET"
 }
 probe_connectivity() {
@@ -1231,7 +1239,7 @@ show_connectivity() {
     [[ ${SHOW_CONNECTIVITY:-true} == true ]] || return 0
     local v4 v6 dns warp="" psiphon="" iface state
     read -r v4 v6 dns <<< "$(cached_value connectivity-v1 300 probe_connectivity)"
-    printf '\n%b• Connectivity%b\n%b%-22s%b' "$COLOR_TITLE" "$RESET" "$COLOR_LABEL" 'Internet:' "$RESET"
+    printf '%b%-22s%b' "$COLOR_LABEL" 'Internet:' "$RESET"
     status_dot IPv4 "$v4"; printf '  '; status_dot IPv6 "$v6"; printf '  '; status_dot DNS "$dns"; printf '\n'
     while read -r iface; do
         [[ "$iface" == warp || "$iface" == warp-* || "$iface" == CloudflareWARP ]] || continue
@@ -1282,6 +1290,9 @@ main() {
     show_system_info
     show_network_details
     show_connectivity
+    if [[ ${SHOW_CPU} == true || ${SHOW_MEM} == true || ${SHOW_HEALTH:-true} == true ]]; then
+        printf '\n%b• Resources%b\n' "$COLOR_TITLE" "$RESET"
+    fi
     show_cpu_info
     show_memory_info
     show_health
