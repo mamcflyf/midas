@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-readonly MOTD_VERSION="1.2.12"
+readonly MOTD_VERSION="1.2.14"
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly CONFIG_FILE="/etc/dist-motd.conf"
 readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
@@ -886,13 +886,13 @@ show_firewall_info() {
                 printf "${COLOR_LABEL}%-22s${COLOR_GREEN}%s${RESET}\n" "UFW Status:" "${status}"
                 
                 if [[ "${SHOW_FIREWALL_RULES}" = "true" ]]; then
-                    local section port action source comment family key i j duplicate
+                    local port action source comment family i duplicate
                     local -a ports=() actions=() sources=() comments=() families=()
                     while IFS=$'\x1f' read -r port action source comment family; do
                         [[ -n "$port" ]] || continue
                         duplicate=false
                         for i in "${!ports[@]}"; do
-                            if [[ "${ports[i]}" == "$port" && "${actions[i]}" == "$action" && "${sources[i]}" == "$source" && "${comments[i]}" == "$comment" && "${families[i]}" != "$family" ]]; then
+                            if [[ "${ports[i]}" == "$port" && "${actions[i]}" == "$action" && "${sources[i]}" == "$source" && "${comments[i]}" == "$comment" && "${families[i]}" != "$family" && "${families[i]}" != both ]]; then
                                 families[i]=both; duplicate=true; break
                             fi
                         done
@@ -911,49 +911,31 @@ show_firewall_info() {
                             gsub(/[[:cntrl:]]/,"",note)
                             printf "%s%c%s%c%s%c%s%c%s\n",dst,31,act,31,src,31,note,31,fam
                         }')
-                    local printed=false heading color suffix display_action comment_width=0 port_width=0
-                    for section in Public Restricted Blocked Other; do
-                        port_width=0; comment_width=0
+                    local port_width=4 comment_width=7 suffix display_action color access
+                    if (( ${#ports[@]} == 0 )); then
+                        printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Rules:" "None"
+                    else
                         for i in "${!ports[@]}"; do
-                            case "${actions[i]}" in
-                                DENY|REJECT) key=Blocked ;;
-                                ALLOW|LIMIT) if [[ "${sources[i]}" == Anywhere ]]; then key=Public; else key=Restricted; fi ;;
-                                *) key=Other ;;
-                            esac
-                            [[ "$key" == "$section" ]] || continue
                             (( ${#ports[i]} > port_width )) && port_width=${#ports[i]}
                             (( ${#comments[i]} > comment_width )) && comment_width=${#comments[i]}
                         done
-                        heading=false
+                        printf "${COLOR_LABEL}%-*s  %-*s  %s${RESET}\n" "$port_width" Port "$comment_width" Service Access
                         for i in "${!ports[@]}"; do
-                            action=${actions[i]}; source=${sources[i]}; port=${ports[i]}; comment=${comments[i]}
-                            case "$action" in
-                                DENY|REJECT) key=Blocked ;;
-                                ALLOW|LIMIT) if [[ "$source" == Anywhere ]]; then key=Public; else key=Restricted; fi ;;
-                                *) key=Other ;;
-                            esac
-                            [[ "$key" == "$section" ]] || continue
-                            if [[ "$heading" == false ]]; then
-                                printf "${COLOR_LABEL}%s:${RESET}\n" "$section"; heading=true; printed=true
-                            fi
+                            port=${ports[i]}; comment=${comments[i]}; source=${sources[i]}; action=${actions[i]}
+                            access=$source; [[ "$source" == Anywhere ]] && access=Any
                             suffix=""
-                            if [[ ${families[i]} != both ]]; then
-                                if [[ "$source" == Anywhere || "$source" != *:* && ! "$source" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(/[0-9]+)?$ ]]; then
-                                    suffix=" (IPv${families[i]})"
-                                fi
+                            if [[ ${families[i]} != both && "$source" != *:* && ! "$source" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(/[0-9]+)?$ ]]; then
+                                suffix=" (IPv${families[i]})"
                             fi
                             color=$COLOR_VALUE; display_action=""
                             case "$action" in
                                 ALLOW) ;;
-                                DENY|REJECT) color=$COLOR_RED; display_action=" $action" ;;
+                                DENY*|REJECT*) color=$COLOR_RED; display_action=" $action" ;;
                                 *) color=$COLOR_YELLOW; display_action=" $action" ;;
                             esac
-                            printf "  ${COLOR_VALUE}%-*s${RESET}  ${COLOR_MUTED}%-*s${RESET}" "$port_width" "$port" "$comment_width" "$comment"
-                            if [[ "$section" != Public ]]; then printf "  ${COLOR_LABEL}%s${RESET}" "$source"; fi
-                            printf "${color}%s${RESET}${COLOR_MUTED}%s${RESET}\n" "$display_action" "$suffix"
+                            printf "${COLOR_VALUE}%-*s${RESET}  ${COLOR_MUTED}%-*s${RESET}  ${COLOR_VALUE}%s${RESET}${COLOR_MUTED}%s${RESET}${color}%s${RESET}\n" "$port_width" "$port" "$comment_width" "$comment" "$access" "$suffix" "$display_action"
                         done
-                    done
-                    if [[ "$printed" == false ]]; then printf "${COLOR_LABEL}Rules:${RESET} None\n"; fi
+                    fi
                 fi
             else
                 printf "${COLOR_LABEL}%-22s${COLOR_RED}%s${RESET}\n" "UFW Status:" "${status:-inactive}"
@@ -984,7 +966,7 @@ show_docker_info() {
             ((totalcount+=1))
             if [[ "$state" == running || "$state" == paused ]]; then
                 ((runningcount+=1))
-                runningnamesoutput+="${runningnamesoutput:+$'\n'}$name"
+                runningnamesoutput+="${runningnamesoutput:+$'\n'}$name $state"
             fi
         done <<< "$docker_output"
 
@@ -993,18 +975,23 @@ show_docker_info() {
         fi
 
         if [[ "${SHOW_DOCKER_RUNNING_LIST}" == "true" ]] && [[ "${runningcount}" -gt 0 ]] && [[ "${runningnamesoutput}" != "N/A" ]]; then
-            echo -e "${COLOR_LABEL}Running Containers:${RESET}"
-            local names_array=()
-            while IFS= read -r line; do
-                [[ -n "$line" ]] && names_array+=("$line")
-            done <<< "${runningnamesoutput}"
-            for ((i = 0; i < ${#names_array[@]}; i+=2)); do
-                if [[ $((i + 1)) -lt ${#names_array[@]} ]]; then
-                    printf " ${COLOR_VALUE}%-30s%-30s${RESET}\n" "${names_array[$i]}" "${names_array[$((i + 1))]}"
-                else
-                    printf " ${COLOR_VALUE}%-30s${RESET}\n" "${names_array[$i]}"
+            local width col=0 item_width dot_color
+            width=$(tput cols 2>/dev/null) || width=80
+            [[ "$width" =~ ^[0-9]+$ ]] && (( width > 0 )) || width=80
+            while read -r name state; do
+                [[ -n "$name" ]] || continue
+                item_width=$(( ${#name} + 2 ))
+                if (( col > 0 && col + 2 + item_width > width )); then
+                    printf '\n'
+                    col=0
                 fi
-            done
+                if (( col > 0 )); then printf '  '; col=$((col + 2)); fi
+                dot_color="$COLOR_GREEN"
+                [[ "$state" == paused ]] && dot_color="$COLOR_YELLOW"
+                printf "${dot_color}●${RESET} ${COLOR_VALUE}%s${RESET}" "$name"
+                col=$((col + item_width))
+            done <<< "$runningnamesoutput"
+            printf '\n'
         fi
 
     elif [[ "${SHOW_DOCKER}" == "true" ]]; then
@@ -1106,7 +1093,7 @@ show_services_info() {
   echo -e "\n${COLOR_TITLE}• Services Status${RESET}"
 
   if [[ ${#SERVICES[@]} -eq 0 ]]; then
-    printf "${COLOR_YELLOW}Настройте список сервисов через motd-set.${RESET}"
+    printf "${COLOR_YELLOW}Настройте список сервисов через motd-set.${RESET}\n"
     return
   fi
 
@@ -1140,7 +1127,7 @@ main() {
     show_docker_info
     show_security_info
     show_services_info
-    show_updates_info 
+    show_updates_info
     echo
 }
 
