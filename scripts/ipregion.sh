@@ -721,7 +721,7 @@ format_value() {
   local value="$1"
   local not_available="$2"
 
-  if [[ "$value" == "$not_available" || "$value" == "No IPv6" ]]; then
+  if [[ "$value" == "$not_available" || "$value" == "N/S" ]]; then
     color NULL "$value"
   else
     bold "$value"
@@ -1274,7 +1274,7 @@ classify_ipv6_failure() {
       fi;;
   esac
   if [[ -z "$PROXY_ADDR" && ${#hosts[@]} -gt 0 ]] && no_ipv6_dns "${hosts[@]}"; then
-    printf 'No IPv6'
+    printf 'N/S'
   else
     printf '%s' "$result"
   fi
@@ -2565,7 +2565,7 @@ print_combined_legend() {
         pct=$(((n*100+total/2)/total))
         printf '%s  ' "$(color TABLE_VALUE "$(printf '%-*s' "${widths[i]}" "$pct%")")"
       else
-        cell='—'
+        cell='-'
         (( total == 0 )) && cell='N/A'
         printf '%s  ' "$(color NULL "$(printf '%-*s' "${widths[i]}" "$cell")")"
       fi
@@ -2598,7 +2598,7 @@ print_combined() {
       for ((i=1;i<=${#labels[@]};i++)); do
         val=$(jq -r --argjson i "$i" '.[$i]' <<< "$line")
         padded=$(printf '%-*s' "$((${#labels[i-1]}<6?7:${#labels[i-1]}+2))" "$val")
-        if [[ $val == "No IPv6" ]]; then
+        if [[ $val == "N/S" ]]; then
           printf '%s  ' "$(color NULL "$padded")"
         elif [[ $val == No && $service != "Google Search Captcha" ]]; then
           printf '%s  ' "$(color ERROR "$padded")"
