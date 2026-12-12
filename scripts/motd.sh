@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-readonly MOTD_VERSION="1.2.4"
+readonly MOTD_VERSION="1.2.6"
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly CONFIG_FILE="/etc/dist-motd.conf"
 readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
@@ -314,26 +314,28 @@ _THEME=$(_detect_theme)
 
 if [[ "${_THEME}" == "light" ]]; then
     COLOR_TITLE="\e[1;34m"
-    COLOR_LABEL="\e[0;36m"
-    COLOR_VALUE="\e[0;30m"
-    COLOR_BAR_EMPTY="\e[38;5;245m"
-    COLOR_GREEN="\e[0;32m"
-    COLOR_RED="\e[0;31m"
-    COLOR_YELLOW="\e[0;33m"
+    COLOR_LABEL="\e[38;2;0;90;170m"
+    COLOR_VALUE="\e[38;2;30;35;45m"
+    COLOR_BAR_EMPTY="\e[38;2;190;195;205m"
+    COLOR_MUTED="\e[38;2;95;105;120m"
+    COLOR_GREEN="\e[38;2;0;125;65m"
+    COLOR_RED="\e[38;2;185;25;40m"
+    COLOR_YELLOW="\e[38;2;145;95;0m"
     BOLD="\e[1m"
     RESET="\e[0m"
 else
     COLOR_TITLE="\e[1;37m"
-    COLOR_LABEL="\e[0;36m"
-    COLOR_VALUE="\e[0;37m"
-    COLOR_BAR_EMPTY="\e[38;5;240m"
-    COLOR_GREEN="\e[0;32m"
-    COLOR_RED="\e[0;31m"
-    COLOR_YELLOW="\e[0;33m"
+    COLOR_LABEL="\e[38;2;51;153;255m"
+    COLOR_VALUE="\e[38;2;245;245;245m"
+    COLOR_BAR_EMPTY="\e[38;2;52;57;71m"
+    COLOR_MUTED="\e[38;2;160;168;184m"
+    COLOR_GREEN="\e[38;2;80;232;144m"
+    COLOR_RED="\e[38;2;255;98;98m"
+    COLOR_YELLOW="\e[38;2;255;207;85m"
     BOLD="\e[1m"
     RESET="\e[0m"
 fi
-readonly COLOR_BAR_EMPTY COLOR_TITLE COLOR_LABEL COLOR_VALUE COLOR_GREEN COLOR_RED COLOR_YELLOW BOLD RESET
+readonly COLOR_BAR_EMPTY COLOR_MUTED COLOR_TITLE COLOR_LABEL COLOR_VALUE COLOR_GREEN COLOR_RED COLOR_YELLOW BOLD RESET
 
 readonly TOILET="/usr/bin/toilet"
 readonly LAST="/usr/bin/last"
@@ -373,8 +375,9 @@ bar() {
     if (( used > total )); then used=$total; fi
     local percent=$((100 * used / total))
     local filled=$((width * used / total))
+    if (( used > 0 && filled == 0 )); then filled=1; fi
     local empty=$((width - filled))
-    local color
+    local color percent_color
     
     if [[ "${percent}" -lt 60 ]]; then 
         color="${COLOR_GREEN}"
@@ -384,10 +387,12 @@ bar() {
         color="${COLOR_RED}"
     fi
     
+    percent_color="$color"
+    if (( percent < 60 )); then percent_color="$COLOR_VALUE"; fi
     printf "${COLOR_LABEL}["
-    for ((i=0; i<filled; i++)); do printf "${color}━"; done
-    for ((i=0; i<empty; i++)); do printf "${COLOR_BAR_EMPTY}━"; done
-    printf "${COLOR_LABEL}] ${color}%d%%${COLOR_VALUE}%s${RESET}" "${percent}" "${label_extra}"
+    for ((i=0; i<filled; i++)); do printf "${color}█"; done
+    for ((i=0; i<empty; i++)); do printf "${COLOR_BAR_EMPTY}░"; done
+    printf "${COLOR_LABEL}] ${percent_color}%d%%${COLOR_VALUE}%s${RESET}" "${percent}" "${label_extra}"
 }
 
 safe_cmd() {
@@ -397,6 +402,28 @@ safe_cmd() {
     else
         printf 'N/A'
     fi
+}
+
+cached_value() {
+    local key="$1" ttl="$2" dir=/var/cache/midas-motd-runtime file now stamp value tmp
+    shift 2
+    if (( EUID != 0 )) || ! (umask 077; mkdir -p "$dir") || [[ -L "$dir" || ! -O "$dir" ]] || ! chmod 700 "$dir"; then
+        "$@"; return
+    fi
+    file="$dir/$key"
+    now=$(date +%s)
+    if [[ -f "$file" && ! -L "$file" ]]; then
+        stamp=$(stat -c %Y "$file" 2>/dev/null)
+        if [[ "$stamp" =~ ^[0-9]+$ ]] && (( now >= stamp && now-stamp < ttl )); then
+            cat "$file"; return
+        fi
+    fi
+    value=$("$@") || return 1
+    if tmp=$(mktemp "$dir/.tmp.XXXXXX"); then
+        if printf '%s\n' "$value" > "$tmp"; then mv -fT "$tmp" "$file"; fi
+        rm -f "$tmp"
+    fi
+    printf '%s' "$value"
 }
 
 format_uptime() {
@@ -442,7 +469,7 @@ show_session_info() {
     # PAM may run before SSH_CONNECTION or the current wtmp entry exists.
     # Without a session port, skip the newest matching authentication only
     # when it plausibly belongs to this login (recent and matching peer).
-    mapfile -t accepted < <(journalctl -u ssh.service -u sshd.service         --no-pager -r -o short-iso --grep='Accepted (password|publickey|keyboard-interactive)' 2>/dev/null         | awk -v user="$real_user" '{for(i=2;i<=NF-4;i++) if($i=="for" && $(i+1)==user && $(i+2)=="from" && $(i+4)=="port") {print $1, $(i+3), $(i+5); if(++n==2) exit; break}}')
+    mapfile -t accepted < <(timeout 2s journalctl -u ssh.service -u sshd.service         --no-pager -r -o short-iso --grep='Accepted (password|publickey|keyboard-interactive)' 2>/dev/null         | awk -v user="$real_user" '{for(i=2;i<=NF-4;i++) if($i=="for" && $(i+1)==user && $(i+2)=="from" && $(i+4)=="port") {print $1, $(i+3), $(i+5); if(++n==2) exit; break}}')
     local index=0 epoch now peer_port
     if (( ${#accepted[@]} )); then
         read -r dt ip peer_port <<< "${accepted[0]}"
@@ -462,7 +489,7 @@ show_session_info() {
     fi
     if [[ -z "$last_login" ]] && command -v last >/dev/null 2>&1; then
         # Exclude active sessions: wtmp may not yet contain the current login.
-        last_login=$(LC_ALL=C last -w -i -F "$real_user" 2>/dev/null | awk -v user="$real_user" '$1==user && $2 ~ /^pts\// && $0 !~ /still logged in/ && $3 != "" {print $6, $5, substr($7,1,5), "from", $3; exit}')
+        last_login=$(LC_ALL=C timeout 2s last -w -i -F "$real_user" 2>/dev/null | awk -v user="$real_user" '$1==user && $2 ~ /^pts\// && $0 !~ /still logged in/ && $3 != "" {print $6, $5, substr($7,1,5), "from", $3; exit}')
     fi
     if [[ -n "$last_login" ]]; then
         printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Last login:" "$last_login"
@@ -483,11 +510,22 @@ show_kernel_version() {
     if [[ "${SHOW_KERNEL_UPDATES:-true}" != true || ! "$running" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?-(.*xanmod[0-9]+.*)$ ]]; then
         printf '\n'; return
     fi
-    suffix="${BASH_REMATCH[2]}"
+    local status
+    status=$(cached_value "kernel-$running" 900 kernel_status "$running" "${BASH_REMATCH[2]}") || status=""
+    case "$status" in
+        Reboot) printf " ${COLOR_RED}(Reboot)${RESET}" ;;
+        Update) printf " ${COLOR_YELLOW}(Update)${RESET}" ;;
+        Latest) printf " ${COLOR_GREEN}(Latest)${RESET}" ;;
+    esac
+    printf '\n'
+}
+
+kernel_status() {
+    local running="$1" suffix="$2" package release candidate installed latest_inst latest_available
     latest_inst="$running"
     latest_available="$running"
     if ! command -v apt-cache >/dev/null || ! command -v dpkg-query >/dev/null; then
-        printf '\n'; return
+        return 1
     fi
     local packages meta tracked="" meta_installed=false
     while IFS= read -r meta; do
@@ -515,13 +553,12 @@ show_kernel_version() {
         fi
     done <<< "$packages"
     if dpkg --compare-versions "$latest_inst" gt "$running"; then
-        printf " ${COLOR_RED}(Reboot)${RESET}"
+        printf Reboot
     elif dpkg --compare-versions "$latest_available" gt "$running"; then
-        printf " ${COLOR_YELLOW}(Update)${RESET}"
+        printf Update
     elif [[ "$meta_installed" == true && -n "${tracked//$'\n'/}" ]]; then
-        printf " ${COLOR_GREEN}(Latest)${RESET}"
+        printf Latest
     fi
-    printf '\n'
 }
 
 show_os_info() {
@@ -703,24 +740,23 @@ show_cpu_info() {
         fi
         printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}" "Model:" "${cpu_model:-Unknown}"
         if [[ -n "$cpu_cores" ]]; then
-            printf " ${COLOR_VALUE}\e[2m(%s)${RESET}" "$cpu_cores"
+            printf " ${COLOR_MUTED}(%s)${RESET}" "$cpu_cores"
         fi
         printf '\n'
         vcpu=$(nproc 2>/dev/null || true)
         printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "vCPU:" "${vcpu:-N/A}"
         
         local cpu_idle cpu_usage
-        if [[ -x "${VMSTAT}" ]]; then
-            cpu_idle=$(safe_cmd "${VMSTAT}" 1 2 | "${TAIL}" -1 | "${AWK}" '{print $15}')
-            if [[ "${cpu_idle}" =~ ^[0-9]+$ ]]; then
-                cpu_usage=$((100 - cpu_idle))
-            else
-                cpu_usage="N/A"
-            fi
-        else
-            cpu_usage="N/A"
+        cpu_usage=$(LC_ALL=C awk 'NR==1 {for(i=2;i<=9;i++) t+=$i; print t, $5+$6}' /proc/stat 2>/dev/null)
+        local total_before idle_before total_after idle_after
+        read -r total_before idle_before <<< "$cpu_usage"
+        sleep 0.2
+        read -r total_after idle_after < <(LC_ALL=C awk 'NR==1 {for(i=2;i<=9;i++) t+=$i; print t, $5+$6}' /proc/stat 2>/dev/null)
+        cpu_usage=N/A
+        if [[ "$total_before" =~ ^[0-9]+$ && "$total_after" =~ ^[0-9]+$ && "$idle_before" =~ ^[0-9]+$ && "$idle_after" =~ ^[0-9]+$ ]] && (( total_after > total_before && idle_after >= idle_before && idle_after-idle_before <= total_after-total_before )); then
+            cpu_usage=$((100 * (total_after-total_before-idle_after+idle_before) / (total_after-total_before)))
         fi
-        
+
         printf "${COLOR_LABEL}%-22s" "Usage:"
         if [[ "${cpu_usage}" != "N/A" ]]; then
             bar "${cpu_usage}" 100
@@ -742,11 +778,11 @@ show_cpu_info() {
                     case "$load_ratio" in
                         red) load_color="$COLOR_RED" ;;
                         yellow) load_color="$COLOR_YELLOW" ;;
-                        green) load_color="$COLOR_GREEN" ;;
+                        green) load_color="$COLOR_VALUE" ;;
                     esac
                 fi
                 if (( i > 0 )); then printf "${COLOR_VALUE} / ${RESET}"; fi
-                printf "${load_color}%s${RESET} ${COLOR_BAR_EMPTY}(%s)${RESET}" "$load_value" "${load_intervals[i]}"
+                printf "${load_color}%s${RESET} ${COLOR_MUTED}(%s)${RESET}" "$load_value" "${load_intervals[i]}"
             done
         else
             printf "${COLOR_YELLOW}N/A${RESET}"
@@ -844,15 +880,17 @@ show_firewall_info() {
         
         local ufw_bin="/usr/sbin/ufw"
         if [[ -x "${ufw_bin}" ]]; then
-            local status
-            status=$(safe_cmd "${ufw_bin}" status | "${HEAD}" -1 | "${AWK}" '{print $2}')
+            local status rules_output
+            if ! rules_output=$(LC_ALL=C timeout 3s "${ufw_bin}" status 2>/dev/null); then
+                printf "${COLOR_LABEL}%-22s${COLOR_YELLOW}%s${RESET}\n" "UFW Status:" "N/A"; return
+            fi
+            status=$(awk 'NR==1 {print $2}' <<< "$rules_output")
             
             if [[ "${status}" = "active" ]]; then
                 printf "${COLOR_LABEL}%-22s${COLOR_GREEN}%s${RESET}\n" "UFW Status:" "${status}"
                 
                 if [[ "${SHOW_FIREWALL_RULES}" = "true" ]]; then
-                    local rules_output
-                    if rules_output=$(safe_cmd "${ufw_bin}" status 2>/dev/null); then
+                    if [[ -n "$rules_output" ]]; then
                         local rules_array
                         mapfile -t rules_array < <(echo "${rules_output}" | "${AWK}" '/ALLOW/ {
                             port=$1
@@ -909,17 +947,20 @@ show_docker_info() {
             return
         fi
 
-        local runningnamesoutput totalnamesoutput
-        runningnamesoutput=$(safe_cmd "${DOCKER}" ps --format '{{.Names}}' 2>/dev/null)
-        totalnamesoutput=$(safe_cmd "${DOCKER}" ps -a --format '{{.Names}}' 2>/dev/null)
+        local runningnamesoutput docker_output name state
         local runningcount=0 totalcount=0
-
-        if [[ "${runningnamesoutput}" != "N/A" ]] && [[ -n "${runningnamesoutput}" ]]; then
-            runningcount=$(echo "${runningnamesoutput}" | "${WC}" -l)
+        if ! docker_output=$(timeout 3s "${DOCKER}" ps -a --format '{{.Names}} {{.State}}' 2>/dev/null); then
+            printf "${COLOR_LABEL}%-22s${COLOR_YELLOW}%s${RESET}\n" "Containers:" "N/A"; return
         fi
-        if [[ "${totalnamesoutput}" != "N/A" ]] && [[ -n "${totalnamesoutput}" ]]; then
-            totalcount=$(echo "${totalnamesoutput}" | "${WC}" -l)
-        fi
+        runningnamesoutput=""
+        while read -r name state; do
+            [[ -n "$name" ]] || continue
+            ((totalcount+=1))
+            if [[ "$state" == running || "$state" == paused ]]; then
+                ((runningcount+=1))
+                runningnamesoutput+="${runningnamesoutput:+$'\n'}$name"
+            fi
+        done <<< "$docker_output"
 
         if [[ "${SHOW_DOCKER_STATUS}" == "true" ]]; then
             printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Containers:" "${runningcount} / ${totalcount}"
@@ -946,6 +987,17 @@ show_docker_info() {
     fi
 }
 
+collect_updates() {
+    local output count security=0 check
+    output=$(LC_ALL=C timeout 8s apt list --upgradable 2>/dev/null) || return 1
+    count=$(awk '/\[upgradable from:/ {n++} END {print n+0}' <<< "$output")
+    if [[ -x /usr/lib/update-notifier/apt-check ]]; then
+        check=$(timeout 5s /usr/lib/update-notifier/apt-check 2>&1) || check=""
+        [[ "$check" =~ ^[0-9]+\;([0-9]+)$ ]] && security="${BASH_REMATCH[1]}"
+    fi
+    printf '%s %s' "$count" "$security"
+}
+
 show_updates_info() {
     if [[ "${SHOW_UPDATES}" = "true" ]]; then
         echo -e "\n${COLOR_TITLE}• Updates Available${RESET}"
@@ -953,21 +1005,19 @@ show_updates_info() {
         local updates_count security_count
         
         if command -v apt >/dev/null 2>&1; then
-            updates_count=$(safe_cmd apt list --upgradable 2>/dev/null | "${GREP}" -v "Listing" | "${WC}" -l)
+            local result
+            if ! result=$(cached_value updates 900 collect_updates); then
+                printf "${COLOR_LABEL}%-22s${COLOR_YELLOW}%s${RESET}\n" "Status:" "N/A"; return
+            fi
+            read -r updates_count security_count <<< "$result"
             
             if [[ "${updates_count}" =~ ^[0-9]+$ ]] && [[ "${updates_count}" -gt 0 ]]; then
                 printf "${COLOR_LABEL}%-22s${COLOR_YELLOW}%s packages${RESET}\n" "Total updates:" "${updates_count}"
                 
-                if [[ -x "/usr/lib/update-notifier/apt-check" ]]; then
-                    local apt_check_output
-                    apt_check_output=$(safe_cmd /usr/lib/update-notifier/apt-check 2>&1)
-                    security_count=$(echo "${apt_check_output}" | "${CUT}" -d';' -f2)
-                    
-                    if [[ "${security_count}" =~ ^[0-9]+$ ]] && [[ "${security_count}" -gt 0 ]]; then
-                        printf "${COLOR_LABEL}%-22s${COLOR_RED}%s security${RESET}\n" "Security updates:" "${security_count}"
-                    fi
+                if [[ "${security_count}" =~ ^[0-9]+$ ]] && [[ "${security_count}" -gt 0 ]]; then
+                    printf "${COLOR_LABEL}%-22s${COLOR_RED}%s security${RESET}\n" "Security updates:" "${security_count}"
                 fi
-                
+
                 echo -e "${COLOR_LABEL}Run 'sudo apt upgrade' to install updates${RESET}"
             else
                 printf "${COLOR_LABEL}%-22s${COLOR_GREEN}%s${RESET}\n" "Status:" "System is up to date"
@@ -1036,9 +1086,13 @@ show_services_info() {
 
   for service in "${SERVICES[@]}"; do
     if command -v systemctl >/dev/null 2>&1; then
-      if systemctl is-active --quiet "$service"; then
+      local service_state
+      service_state=$(timeout 2s systemctl is-active "$service" 2>/dev/null)
+      if [[ -z "$service_state" ]]; then
+        printf "${COLOR_LABEL}%-22s${COLOR_YELLOW}%s${RESET}\n" "$service:" "N/A"
+      elif [[ "$service_state" == active ]]; then
         printf "${COLOR_LABEL}%-22s${COLOR_GREEN}%s${RESET}\n" "$service:" "active"
-      elif systemctl is-enabled --quiet "$service"; then
+      elif timeout 2s systemctl is-enabled --quiet "$service"; then
         printf "${COLOR_LABEL}%-22s${COLOR_YELLOW}%s${RESET}\n" "$service:" "inactive"
       else
         printf "${COLOR_LABEL}%-22s${COLOR_RED}%s${RESET}\n" "$service:" "disabled/not installed"
