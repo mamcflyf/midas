@@ -1578,10 +1578,10 @@ print_legend() {
 
     {
       ipv4: counts(
-        (.results.primary[].ipv4?, .results.custom[].ipv4?, .results.gaming[].ipv4?)
+        (.results.primary[].ipv4?, .results.custom[].ipv4?, (.results.gaming[] | select(.service != "Ubisoft") | .ipv4?))
       ),
       ipv6: counts(
-        (.results.primary[].ipv6?, .results.custom[].ipv6?, .results.gaming[].ipv6?)
+        (.results.primary[].ipv6?, .results.custom[].ipv6?, (.results.gaming[] | select(.service != "Ubisoft") | .ipv6?))
       )
     }
   ' <<<"$RESULT_JSON")
@@ -2185,12 +2185,20 @@ lookup_ea() {
   if [[ -n "$country" && -n ${COUNTRY_NAMES[$country]:-} ]]; then echo "$country"; else service_reachability "$1" https://www.ea.com/; fi
 }
 lookup_ubisoft() {
-  local headers country
+  local headers region response country
+  response=$(make_request GET 'https://store.ubisoft.com/cdn-cgi/trace' --ip-version "$1" --user-agent "$USER_AGENT") || response=""
+  country=$(printf '%s\n' "$response" | tr -d '\r' | sed -nE 's/^loc=([A-Z]{2})$/\1/p' | head -n1)
+  if [[ -n "$country" && "$country" != EU && -n ${COUNTRY_NAMES[$country]:-} ]]; then
+    printf '%s\n' "$country"
+    return
+  fi
   headers=$(service_geo_headers "$1" https://store.ubisoft.com/) || headers=""
-  country=$(printf '%s\n' "$headers" | tr -d '\r' | sed -nE 's@^location:[[:space:]]*https://store\.ubisoft\.com/([a-z]{2})/.*@\1@Ip' | head -n1)
-  country=${country^^}
-  # Only the observed US and EU storefront mappings are confirmed.
-  case "$country" in US|EU) echo "$country";; *) service_reachability "$1" https://store.ubisoft.com/;; esac
+  region=$(printf '%s\n' "$headers" | tr -d '\r' | sed -nE 's@^location:[[:space:]]*(https://store\.ubisoft\.com)?/([a-z]{2}(-[a-z]{2})?)(/.*)?$@\2@Ip' | head -n1)
+  if [[ -n "$region" ]]; then
+    printf '%s\n' "${region^^}"
+  else
+    service_reachability "$1" https://store.ubisoft.com/
+  fi
 }
 lookup_xbox() {
   local headers country
@@ -2463,7 +2471,7 @@ print_combined_legend() {
     done
     printf '\n'
   done < <(jq -r '
-    map([.results | (.primary[]?, .custom[]?, .gaming[]?) | (.ipv4 // .ipv6 // "") | select(type=="string" and test("^[A-Z]{2}$") and . != "EU")]) as $cols
+    map([.results | (.primary[]?, .custom[]?, .gaming[]?) | select(.service != "Ubisoft") | (.ipv4 // .ipv6 // "") | select(type=="string" and test("^[A-Z]{2}$") and . != "EU")]) as $cols
     | ($cols | flatten | unique) as $codes
     | [$codes[] as $c | {code:$c, p:[$cols[] | . as $a | if length==0 then 0 else ((map(select(.==$c))|length)*100/($a|length)|round) end]}]
     | sort_by([(.p[] | - .), .code])[]
