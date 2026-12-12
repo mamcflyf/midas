@@ -2526,13 +2526,14 @@ print_combined() {
   case "$GROUPS_TO_SHOW" in custom|gaming) groups=("$GROUPS_TO_SHOW");; primary|cdn) groups=("$GROUPS_TO_SHOW");; *) groups=(custom gaming primary);; esac
   for group in "${groups[@]}"; do
     case $group in custom) title='Popular Services';; gaming) title='Game Services';; primary) title='GeoIP Services';; cdn) title='CDN services';; esac
-    printf '\n%s\n' "$(color HEADER "$title")"
     if (( first )); then
+      printf '\n'
       printf '%s' "$(color TABLE_HEADER "$(printf '%-29s' Service)")"
       for label in "${labels[@]}"; do printf '%s  ' "$(color TABLE_HEADER "$(printf '%-*s' "$((${#label}<6?6:${#label}+2))" "$label")")"; done
       printf '\n'
       first=0
     fi
+    printf '\n%s\n' "$(color HEADER "$title")"
     while IFS= read -r line; do
       service=$(jq -r '.[0]' <<< "$line")
       printf '%s' "$(color SERVICE "$(printf '%-29s' "$service")")"
@@ -2586,7 +2587,7 @@ entrypoint() {
   done < <(ip -o -4 addr show scope global 2>/dev/null | awk '{split($4,a,"/"); if (!seen[a[1]]++) print a[1]}')
   ((${#addresses[@]})) || addresses=("")
   for addr in "${addresses[@]}"; do
-    ((n+=1)); label=IPv4; ((n==1)) || label="IPv4 (#$n)"
+    ((n+=1)); label=IPv4; ((n==1)) || label="IPv4 #$n"
     result=$(collect_with_progress "$label" "$addr" 4) || return 1
     outputs+=("$result")
   done
