@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-readonly MOTD_VERSION="1.2.7"
+readonly MOTD_VERSION="1.2.8"
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly CONFIG_FILE="/etc/dist-motd.conf"
 readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
@@ -368,7 +368,7 @@ bar() {
     local i
     
     if [[ ! "${used}" =~ ^[0-9]+$ ]] || [[ ! "${total}" =~ ^[0-9]+$ ]] || [[ "${total}" -eq 0 ]]; then
-        printf "[%-${width}s] N/A" ""
+        printf "%-${width}s N/A" ""
         return
     fi
     
@@ -389,10 +389,9 @@ bar() {
     
     percent_color="$color"
     if (( percent < 60 )); then percent_color="$COLOR_VALUE"; fi
-    printf "${COLOR_LABEL}["
     for ((i=0; i<filled; i++)); do printf "${color}█"; done
     for ((i=0; i<empty; i++)); do printf "${COLOR_BAR_EMPTY}░"; done
-    printf "${COLOR_LABEL}] ${percent_color}%d%%${COLOR_VALUE}%s${RESET}" "${percent}" "${label_extra}"
+    printf "${RESET} ${percent_color}%d%%${COLOR_VALUE}%s${RESET}" "${percent}" "${label_extra}"
 }
 
 safe_cmd() {
