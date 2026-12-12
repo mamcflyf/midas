@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 
-SCRIPT_URL="https://github.com/Davoyan/ipregion"
 DEPENDENCIES=("jq" "curl" "util-linux")
 USER_AGENT="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36"
 SPINNER_SERVICE_FILE=$(mktemp "${TMPDIR:-/tmp}/ipregion_spinner_XXXXXX")
@@ -2165,16 +2164,6 @@ lookup_ubisoft() { service_reachability "$1" https://www.ubisoft.com/; }
 lookup_xbox() { service_reachability "$1" https://www.xbox.com/; }
 lookup_discord() { service_reachability "$1" https://discord.com/api/v10/gateway; }
 
-ip_classification() {
-  local version ip response
-  for version in 4 6; do
-    if [[ "$version" == 4 ]]; then ip="$EXTERNAL_IPV4"; else ip="$EXTERNAL_IPV6"; fi
-    [[ -n "$ip" ]] || continue
-    response=$(make_request GET "https://api.ipapi.is/?q=$ip" --ip-version "$version")
-    jq -c --arg ip "$ip" --arg version "$version" 'select(type=="object" and (.ip== $ip)) | {ip:$ip,version:$version,datacenter:.is_datacenter,vpn:.is_vpn,proxy:.is_proxy,tor:.is_tor,abuser:.is_abuser,mobile:.is_mobile,company_type:.company.type}' <<<"$response" 2>/dev/null || true
-  done
-}
-
 lookup_blizzard() {
   local ip_version="$1"
   local response country
@@ -2362,16 +2351,7 @@ main() {
   fi
 
   print_results
-  if [[ "$JSON_OUTPUT" != true && "$GROUPS_TO_SHOW" == all ]]; then
-    printf '\n%s\n' "$(color HEADER 'IP Classification (ipapi.is)')"
-    local classification
-    classification=$(ip_classification)
-    if [[ -n "$classification" ]]; then
-      jq -r 'to_entries[] | "\(.key): \(.value // (if .value == false then false else "N/A" end))"' <<<"$classification"
-    else
-      echo N/A
-    fi
-  fi
+
 }
 
 # Exclude private and special-use IPv4 ranges from automatic discovery.
@@ -2388,7 +2368,7 @@ public_ipv4() {
 }
 
 collect_column() (
-  local label="$1" addr="$2" family="$3" classification
+  local label="$1" addr="$2" family="$3"
   JSON_OUTPUT=true
   ARR_PRIMARY=(); ARR_CUSTOM=(); ARR_CDN=()
   EXTERNAL_IPV4=""; EXTERNAL_IPV6=""
@@ -2404,11 +2384,36 @@ collect_column() (
       custom|gaming|primary|cdn) run_service_group "$GROUPS_TO_SHOW" ;;
       *) run_service_group custom; run_service_group gaming; run_service_group primary; run_service_group cdn ;;
     esac
-    [[ $GROUPS_TO_SHOW != all ]] || classification=$(ip_classification)
   fi
   finalize_json
-  jq -c --arg label "$label" --arg source "$addr" --arg asn "${asn:-}" --arg org "${asn_name:-}" --argjson classification "${classification:-null}" '. + {label:$label,source:$source,asn:$asn,organization:$org,classification:$classification}' <<< "$RESULT_JSON"
+  jq -c --arg label "$label" --arg source "$addr" --arg asn "${asn:-}" --arg org "${asn_name:-}" '. + {label:$label,source:$source,asn:$asn,organization:$org}' <<< "$RESULT_JSON"
 )
+
+print_combined_legend() {
+  local data="$1" code country val label
+  local -a labels cells
+  mapfile -t labels < <(jq -r '.[].label' <<< "$data")
+  printf '\n%s\n\n' "$(color HEADER 'Legend')"
+  printf '%s  %s' "$(color TABLE_HEADER "$(printf '%-8s' Code)")" "$(color TABLE_HEADER "$(printf '%-30s' Country)")"
+  for label in "${labels[@]}"; do
+    printf '  %s' "$(color TABLE_HEADER "$(printf '%-16s' "% $label")")"
+  done
+  printf '\n'
+  while IFS='|' read -r -a cells; do
+    code=${cells[0]}
+    [[ -n "$code" ]] || continue
+    country=${COUNTRY_NAMES[$code]:-Unknown}
+    printf '%s  %-30s' "$(color SERVICE "$(printf '%-8s' "$code")")" "$country"
+    for val in "${cells[@]:1}"; do printf '  %-16s' "$val"; done
+    printf '\n'
+  done < <(jq -r '
+    map([.results | (.primary[]?, .custom[]?, .gaming[]?) | (.ipv4 // .ipv6 // "") | select(type=="string" and test("^[A-Z]{2}$"))]) as $cols
+    | ($cols | flatten | unique) as $codes
+    | [$codes[] as $c | {code:$c, p:[$cols[] | . as $a | if length==0 then 0 else ((map(select(.==$c))|length)*100/($a|length)|round) end]}]
+    | sort_by([(.p[] | - .), .code])[]
+    | [.code, (.p[] | if .==0 then "" else "\(.)%" end)] | join("|")
+  ' <<< "$data")
+}
 
 print_combined() {
   local data="$1" group title line i val
@@ -2434,10 +2439,7 @@ print_combined() {
     done < <(jq -c --arg g "$group" '. as $cols | ([.[] | .results[$g][]?.service] | reduce .[] as $s ([]; if index($s) then . else .+[$s] end))[] as $s | [$s, ($cols[] | ([.results[$g][]? | select(.service==$s) | (.ipv4 // .ipv6 // "N/A")][0] // "N/A") | if .=="null" or .=="" then "N/A" else . end)]' <<< "$data")
   done
   if [[ $GROUPS_TO_SHOW == all ]]; then
-    printf '\n%s\n' "$(color HEADER 'IP Classification (ipapi.is)')"
-    jq -r '.[] | .label as $l | "\($l): " + (if .classification == null then "N/A" else (.classification | to_entries | map("\(.key)=\(.value)") | join(" | ")) end)' <<< "$data"
-    printf '\n%s\n' "$(color HEADER 'Geolocation Summary')"
-    jq -r '.[] | .label as $l | [.results.primary[], .results.custom[], .results.gaming[] | (.ipv4 // .ipv6 // "") | select(test("^[A-Z]{2}$"))] as $a | "\($l): " + (if ($a|length)==0 then "N/A" else ($a | group_by(.) | sort_by(-length) | map("\(.[0]) \((length*100/($a|length))|round)%") | join(" | ")) end)' <<< "$data"
+    print_combined_legend "$data"
   fi
 }
 
