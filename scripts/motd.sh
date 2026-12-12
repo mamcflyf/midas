@@ -35,6 +35,7 @@ publish_file() {
 }
 
 INSTALLER_LANG="ru"
+AUTO_INSTALL=false
 
 select_language() {
     echo ""
@@ -181,7 +182,9 @@ check_existing_installation() {
     done
     if "$existing"; then
         log_warn "Existing MIDAS MOTD installation"
-        if [[ -t 0 ]]; then
+        if "$AUTO_INSTALL"; then
+            response=y
+        elif [[ -t 0 ]]; then
             read -r -p "Обновить файлы MIDAS MOTD, сохранив настройки? / Update MIDAS MOTD and keep settings? [y/N]: " response
         else
             read -r -p "Update MIDAS MOTD and keep settings? [y/N]: " response </dev/tty
@@ -427,22 +430,39 @@ show_session_info() {
     fi
     printf "${COLOR_LABEL}%-22s${COLOR_YELLOW}%s${RESET}\n" "User:" "${real_user:-Unknown}"
 
-    local last_login
-    last_login=$(journalctl -u ssh.service -u sshd.service -o short-iso -n 30 \
-        | grep -E "Accepted (password|publickey|keyboard-interactive)" \
-        | grep -w "${real_user}" \
-        | tail -n 2 \
-        | head -n 1 \
-        | sed -n 's/^\([0-9TZ:+-]*\).* from \([0-9.]*\) port.*/\1 \2/p' \
-        | while read dt ip; do
-            date_str=$(date -d "$dt" "+%d %b %H:%M")
-            echo "$date_str from $ip"
-          done)
-
+    local last_login="" dt ip date_str current_ip current_port
+    local -a accepted=()
+    read -r current_ip current_port _ <<< "${SSH_CONNECTION:-}"
+    current_ip="${current_ip:-${PAM_RHOST:-}}"
+    # PAM may run before SSH_CONNECTION or the current wtmp entry exists.
+    # Without a session port, skip the newest matching authentication only
+    # when it plausibly belongs to this login (recent and matching peer).
+    mapfile -t accepted < <(journalctl -u ssh.service -u sshd.service         --no-pager -r -o short-iso --grep='Accepted (password|publickey|keyboard-interactive)' 2>/dev/null         | awk -v user="$real_user" '{for(i=2;i<=NF-4;i++) if($i=="for" && $(i+1)==user && $(i+2)=="from" && $(i+4)=="port") {print $1, $(i+3), $(i+5); if(++n==2) exit; break}}')
+    local index=0 epoch now peer_port
+    if (( ${#accepted[@]} )); then
+        read -r dt ip peer_port <<< "${accepted[0]}"
+        epoch=$(date -d "$dt" +%s 2>/dev/null) || epoch=0
+        now=$(date +%s)
+        if [[ -n "$current_ip" && "$ip" == "$current_ip" && -n "$current_port" && "$peer_port" == "$current_port" ]]; then
+            index=1
+        elif [[ -z "$current_port" && ( -z "$current_ip" || "$ip" == "$current_ip" ) ]] && (( now >= epoch && now - epoch <= 30 )); then
+            index=1
+        fi
+        if [[ -n "${accepted[index]:-}" ]]; then
+            read -r dt ip _ <<< "${accepted[index]}"
+            if date_str=$(date -d "$dt" '+%d %b %H:%M' 2>/dev/null); then
+                last_login="$date_str from $ip"
+            fi
+        fi
+    fi
+    if [[ -z "$last_login" ]] && command -v last >/dev/null 2>&1; then
+        # Exclude active sessions: wtmp may not yet contain the current login.
+        last_login=$(LC_ALL=C last -w -i -F "$real_user" 2>/dev/null | awk -v user="$real_user" '$1==user && $2 ~ /^pts\// && $0 !~ /still logged in/ && $3 != "" {print $6, $5, substr($7,1,5), "from", $3; exit}')
+    fi
     if [[ -n "$last_login" ]]; then
         printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Last login:" "$last_login"
     else
-        echo -e "${COLOR_LABEL}Last login:${RESET} not available"
+        printf "${COLOR_LABEL}%-22s${COLOR_YELLOW}%s${RESET}\n" "Last login:" "N/A"
     fi
 
     local uptime_fmt
@@ -490,11 +510,11 @@ show_kernel_version() {
         fi
     done <<< "$packages"
     if dpkg --compare-versions "$latest_inst" gt "$running"; then
-        printf " ${COLOR_RED}(Reboot required: %s)${RESET}" "$latest_inst"
+        printf " ${COLOR_RED}(Reboot)${RESET}"
     elif dpkg --compare-versions "$latest_available" gt "$running"; then
-        printf " ${COLOR_YELLOW}→ %s${RESET}" "$latest_available"
+        printf " ${COLOR_YELLOW}(Update)${RESET}"
     elif [[ "$meta_installed" == true && -n "${tracked//$'\n'/}" ]]; then
-        printf " ${COLOR_GREEN}(Up to date)${RESET}"
+        printf " ${COLOR_GREEN}(Latest)${RESET}"
     fi
     printf '\n'
 }
@@ -590,15 +610,68 @@ show_hosting_info() {
     fi
 }
 
+# Generic virtual CPU names may hide the host model. CPUID is only a hint.
+resolve_virtual_cpu() {
+    local raw="$1" vendor="$2" family="$3" model="$4" virt="$5"
+    local lower="${raw,,}" arch="" brand=""
+    case "$lower" in
+        ''|unknown|*'virtual cpu'*|*'virtual processor'*|*'virtual machine'*|*'common kvm'*|*'qemu'*|*'kvm processor'*|vm|vm\ *) ;;
+        *) return 1 ;;
+    esac
+    case "$vendor" in
+        AuthenticAMD)
+            brand=AMD
+            case "$family:$model" in
+                23:49|23:113) arch='Zen 2' ;;
+                25:1|25:33) arch='Zen 3' ;;
+                25:17|25:97) arch='Zen 4' ;;
+                26:2|26:68) arch='Zen 5' ;;
+            esac ;;
+        GenuineIntel) brand=Intel ;;
+    esac
+    if [[ -n "$arch" ]]; then
+        printf '%s %s (Estimated)' "$brand" "$arch"
+    else
+        printf '%sVirtual CPU' "${brand:+$brand }"
+        case "$virt" in
+            kvm) printf ' (KVM)' ;;
+            qemu) printf ' (QEMU)' ;;
+            vmware) printf ' (VMware)' ;;
+            microsoft) printf ' (Hyper-V)' ;;
+            xen) printf ' (Xen)' ;;
+        esac
+    fi
+}
+
 show_cpu_info() {
     if [[ "${SHOW_CPU}" = "true" ]]; then
         echo -e "\n${COLOR_TITLE}• CPU${RESET}"
         
-        local cpu_model
+        local cpu_model="" vendor family model virt resolved
         if [[ -f "/proc/cpuinfo" ]]; then
             cpu_model=$(safe_cmd "${GREP}" -m1 "model name" /proc/cpuinfo | "${CUT}" -d ':' -f2 | "${SED}" 's/^ //')
         fi
-        printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "Model:" "${cpu_model:-Unknown}"
+        local cpu_cores="" vcpu
+        if [[ "$cpu_model" =~ ([0-9]+)-Core ]]; then
+            cpu_cores="${BASH_REMATCH[1]}-Core"
+        fi
+        vendor=$(awk -F ': *' '/^vendor_id[[:space:]]*:/ {print $2; exit}' /proc/cpuinfo 2>/dev/null || true)
+        family=$(awk -F ': *' '/^cpu family[[:space:]]*:/ {print $2; exit}' /proc/cpuinfo 2>/dev/null || true)
+        model=$(awk -F ': *' '/^model[[:space:]]*:/ {print $2; exit}' /proc/cpuinfo 2>/dev/null || true)
+        virt=$(systemd-detect-virt --vm 2>/dev/null || true)
+        if resolved=$(resolve_virtual_cpu "$cpu_model" "$vendor" "$family" "$model" "$virt"); then
+            cpu_model="$resolved"
+            cpu_cores=""
+        else
+            cpu_model=$(printf '%s\n' "$cpu_model" | sed -E 's/\([Rr]\)|\([Tt][Mm]\)|®|™//g; s/[[:space:]]*@.*$//; s/\b[0-9]+-Core\b//g; s/\b(Processor|CPU)\b//g; s/EPYC-([[:alpha:]]+)(-v[0-9]+)?\b/EPYC \1/g; s/[[:space:]]+/ /g; s/^ | $//g')
+        fi
+        printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}" "Model:" "${cpu_model:-Unknown}"
+        if [[ -n "$cpu_cores" ]]; then
+            printf " ${COLOR_VALUE}\e[2m(%s)${RESET}" "$cpu_cores"
+        fi
+        printf '\n'
+        vcpu=$(nproc 2>/dev/null || true)
+        printf "${COLOR_LABEL}%-22s${COLOR_VALUE}%s${RESET}\n" "vCPU:" "${vcpu:-N/A}"
         
         local cpu_idle cpu_usage
         if [[ -x "${VMSTAT}" ]]; then
@@ -1128,6 +1201,14 @@ restore_login_defaults() {
     if [[ -f "\$backup/uname-mode" && -f /etc/update-motd.d/10-uname && ! -L /etc/update-motd.d/10-uname ]]; then
         chmod "\$(cat "\$backup/uname-mode")" /etc/update-motd.d/10-uname || return 1
     fi
+    local legacy=/etc/profile.d/99-intezio-motd.sh
+    if [[ -e "\$backup/99-intezio-motd.sh" || -L "\$backup/99-intezio-motd.sh" ]]; then
+        if [[ -e "\$legacy" || -L "\$legacy" ]]; then
+            echo "Intezio script already exists; backup retained" >&2
+            return 1
+        fi
+        mv -T -- "\$backup/99-intezio-motd.sh" "\$legacy" || return 1
+    fi
     rm -rf -- "\$backup"
 }
 
@@ -1501,6 +1582,16 @@ configure_login_defaults() {
     local backup=/opt/motd/login-defaults
     local dropin=/etc/ssh/sshd_config.d/00-midas-motd.conf
     install -d -m 0700 -- "$backup"
+    local legacy=/etc/profile.d/99-intezio-motd.sh
+    if [[ -e "$legacy" || -L "$legacy" ]]; then
+        if [[ -e "$backup/99-intezio-motd.sh" || -L "$backup/99-intezio-motd.sh" ]]; then
+            log_warn "Intezio backup already exists; leaving current script unchanged: $legacy"
+        elif mv -T -- "$legacy" "$backup/99-intezio-motd.sh"; then
+            log_info "Legacy Intezio MOTD disabled and backed up"
+        else
+            log_warn "Could not disable legacy Intezio MOTD: $legacy"
+        fi
+    fi
     if [[ -f /etc/motd && ! -L /etc/motd ]]; then
         [[ -f "$backup/motd" ]] || cp -a -- /etc/motd "$backup/motd"
         truncate -s 0 /etc/motd
@@ -1532,13 +1623,22 @@ configure_login_defaults() {
 }
 
 main() {
+    case "${1:-}" in
+        --auto) AUTO_INSTALL=true ;;
+        "") ;;
+        *) printf 'Usage: %s [--auto]\n' "$SCRIPT_NAME" >&2; exit 2 ;;
+    esac
+    if (( $# > 1 )); then exit 2; fi
     check_root
     validate_system
-    select_language
+    if "$AUTO_INSTALL"; then
+        INSTALLER_LANG=ru
+        THEME_CHOICE=auto
+    else
+        select_language
+    fi
     load_language_strings
-    # Keep the original language/theme/confirmation prompts so scripted input
-    # and interactive upgrades have the same ordering as before.
-    select_theme
+    if ! "$AUTO_INSTALL"; then select_theme; fi
     check_existing_installation
 
     install_dependencies
