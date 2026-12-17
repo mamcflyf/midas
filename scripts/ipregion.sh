@@ -2706,7 +2706,7 @@ dashboard_cell() {
 dashboard_panel() {
   local title="$1" width="$2"; shift 2
   local line plain pad
-  printf '%s%s%s%s\n' "$(color '38;5;103' '╭─ ')" "$(color '38;5;80' "$title")" "$(color '38;5;103' " $(dashboard_repeat '─' "$((width-${#title}-5))")")" "$(color '38;5;103' '╮')"
+  printf '%s%s%s%s\n' "$(color '38;5;103' '╭─ ')" "$(color '1;38;5;80' "$title")" "$(color '38;5;103' " $(dashboard_repeat '─' "$((width-${#title}-5))")")" "$(color '38;5;103' '╮')"
   for line in "$@"; do
     plain=$(sed -E $'s/\033\\[[0-9;]*m//g' <<< "$line")
     pad=$((width-4-${#plain})); ((pad<0)) && pad=0
@@ -2715,13 +2715,15 @@ dashboard_panel() {
   color '38;5;103' "╰$(dashboard_repeat '─' "$((width-2))")╯"; printf '\n'
 }
 dashboard_pair() {
-  local -a a b; local i n x y
-  mapfile -t a <<< "$1"; mapfile -t b <<< "$2"
+  local -a a b; local i n x y blank
+  if [[ -z $1 || -z $2 ]]; then printf '%s\n' "${1:-$2}"; return; fi
   if (( dash_cols < dash_width*2+2 )); then printf '%s\n%s\n' "$1" "$2"; return; fi
+  mapfile -t a <<< "$1"; mapfile -t b <<< "$2"
+  blank="$(color '38;5;103' '│')$(printf '%*s' "$((dash_width-2))" '')$(color '38;5;103' '│')"
   n=${#a[@]}; ((${#b[@]}>n)) && n=${#b[@]}
   for ((i=0;i<n;i++)); do
-    x=${a[i]:-}; y=${b[i]:-}
-    if [[ -z $x ]]; then printf -v x '%*s' "$dash_width" ''; fi
+    if ((i<${#a[@]}-1)); then x=${a[i]}; elif ((i==n-1)); then x=${a[${#a[@]}-1]}; else x=$blank; fi
+    if ((i<${#b[@]}-1)); then y=${b[i]}; elif ((i==n-1)); then y=${b[${#b[@]}-1]}; else y=$blank; fi
     printf '%s  %s\n' "$x" "$y"
   done
 }
@@ -2752,7 +2754,8 @@ print_combined() {
   while IFS= read -r v; do ((${#v}>name_width)) && name_width=${#v}; done < <(jq -r '.[][] | .[0]' <<< "$model")
   while IFS= read -r v; do ((${#v}+1>cell_width)) && cell_width=$((${#v}+1)); done < <(jq -r '.[][] | .[1:][] | select(. != "Challenge" and . != "HTTP OK" and . != "Redirect" and . != "Limited" and . != "Denied" and . != "Region")' <<< "$model")
   dash_width=$((4+name_width+2+cell_width*${#labels[@]}))
-  printf '%s  %s\n' "$(color '38;5;80' 'Midas IPRegion')" "$(color NULL 'v2.3')"
+  if ((dash_width<42)); then name_width=$((name_width+42-dash_width)); dash_width=42; fi
+  printf '%s  %s\n' "$(color '38;5;80' 'Midas IPRegion')" "$(color NULL 'v2.4')"
   local -a identity=()
   local location provider_width=24 ip_width=25
   [[ $SHOW_IP == true ]] && ip_width=39
@@ -2793,15 +2796,29 @@ print_combined() {
     done < <(jq -c --arg g "$group" '.[$g][]' <<< "$model")
     panels[$group]=$(dashboard_panel "$title" "$dash_width" "${rows[@]}")
   done
+  local statuses
+  statuses=$(dashboard_panel 'Status Codes' "$dash_width" \
+    "$(dashboard_cell '✓' 7 '38;5;114')Yes / no captcha" \
+    "$(dashboard_cell '×' 7 '38;5;204')No / captcha" \
+    "$(dashboard_cell Auth 7 '38;5;114')Authentication required" \
+    "$(dashboard_cell HTTP 7 '38;5;114')HTTP response only" \
+    "$(dashboard_cell Geo 7 '38;5;204')Region denied" \
+    "$(dashboard_cell Block 7 '38;5;204')HTTP access denied" \
+    "$(dashboard_cell ISP 7 '38;5;204')Disallowed ISP" \
+    "$(dashboard_cell CF 7 '38;5;221')Cloudflare challenge" \
+    "$(dashboard_cell Redir 7 '38;5;221')Redirect / inconclusive" \
+    "$(dashboard_cell Limit 7 '38;5;221')Rate limited" \
+    "$(dashboard_cell N/S 7 NULL)No IPv6 DNS" \
+    "$(dashboard_cell N/A 7 NULL)Unknown" \
+    "$(dashboard_cell '—' 7 NULL)No country matches")
   if [[ $GROUPS_TO_SHOW == all ]]; then
-    dashboard_pair "${panels[popular]:-}"$'\n'"${panels[availability]:-}" "${panels[ai]:-}"
-    dashboard_pair "${panels[gaming]:-}"$'\n'"${panels[cdn]:-}" "${panels[primary]:-}"
-    [[ -z ${panels[legend]:-} ]] || printf '%s\n' "${panels[legend]}"
+    dashboard_pair "${panels[popular]:-}${panels[popular]:+$'\n'}${panels[availability]:-}" "${panels[ai]:-}"
+    dashboard_pair "${panels[gaming]:-}${panels[gaming]:+$'\n'}${panels[cdn]:-}" "${panels[primary]:-}"
+    dashboard_pair "${panels[legend]:-}" "$statuses"
   else
     for group in "${keys[@]}"; do [[ -z ${panels[$group]:-} ]] || printf '%s\n' "${panels[$group]}"; done
+    printf '%s\n' "$statuses"
   fi
-  printf '%s\n' "$(color '38;5;114' '✓') Yes / no captcha  $(color '38;5;204' '×') No / captcha  $(color NULL 'N/A') Unknown  $(color NULL 'N/S') No IPv6 DNS"
-  printf '%s\n' "$(color NULL 'AI: CF = Cloudflare challenge; ISP = disallowed ISP; HTTP = HTTP response; Auth = authentication required; Geo = region denial; Block = HTTP denial; Redir/Limit = inconclusive')"
   dashboard_panel Summary "$top_width" "$(color NULL "Duration: $((SECONDS-start))s  |  Checked: $(date '+%d.%m.%Y %H:%M:%S')")"
 }
 
