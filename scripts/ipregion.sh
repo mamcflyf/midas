@@ -2706,31 +2706,35 @@ dashboard_cell() {
 dashboard_panel() {
   local title="$1" width="$2"; shift 2
   local line plain pad
-  printf '%s%s%s%s\n' "$(color '38;5;60' '╭─ ')" "$(color HEADER "$title")" "$(color '38;5;60' " $(dashboard_repeat '─' "$((width-${#title}-5))")")" "$(color '38;5;60' '╮')"
+  printf '%s%s%s%s\n' "$(color '38;5;103' '╭─ ')" "$(color '38;5;80' "$title")" "$(color '38;5;103' " $(dashboard_repeat '─' "$((width-${#title}-5))")")" "$(color '38;5;103' '╮')"
   for line in "$@"; do
     plain=$(sed -E $'s/\033\\[[0-9;]*m//g' <<< "$line")
     pad=$((width-4-${#plain})); ((pad<0)) && pad=0
-    printf '%s %s%*s %s\n' "$(color '38;5;60' '│')" "$line" "$pad" '' "$(color '38;5;60' '│')"
+    printf '%s %s%*s %s\n' "$(color '38;5;103' '│')" "$line" "$pad" '' "$(color '38;5;103' '│')"
   done
-  color '38;5;60' "╰$(dashboard_repeat '─' "$((width-2))")╯"; printf '\n'
+  color '38;5;103' "╰$(dashboard_repeat '─' "$((width-2))")╯"; printf '\n'
 }
 dashboard_pair() {
-  local -a a b; local i n
+  local -a a b; local i n x y
   mapfile -t a <<< "$1"; mapfile -t b <<< "$2"
-  if (( dash_cols < dash_width*2+2 )); then printf '%s\n\n%s\n' "$1" "$2"; return; fi
+  if (( dash_cols < dash_width*2+2 )); then printf '%s\n%s\n' "$1" "$2"; return; fi
   n=${#a[@]}; ((${#b[@]}>n)) && n=${#b[@]}
-  # Insert blank framed rows before the bottom border of the shorter panel.
   for ((i=0;i<n;i++)); do
-    local x y blank
-    blank="$(color '38;5;60' '│')$(printf '%*s' "$((dash_width-2))" '')$(color '38;5;60' '│')"
-    if ((i==n-1)); then x=${a[${#a[@]}-1]}; y=${b[${#b[@]}-1]}; else
-      x=$blank; y=$blank; ((i<${#a[@]}-1)) && x=${a[i]}; ((i<${#b[@]}-1)) && y=${b[i]}; fi
+    x=${a[i]:-}; y=${b[i]:-}
+    if [[ -z $x ]]; then printf -v x '%*s' "$dash_width" ''; fi
     printf '%s  %s\n' "$x" "$y"
   done
 }
+dashboard_center() {
+  local v="$1" w="$2" c="$3" l r
+  l=$(((w-${#v})/2)); r=$((w-${#v}-l))
+  ((l<0)) && l=0; ((r<0)) && r=0
+  printf '%*s' "$l" ''; color "$c" "$v"; printf '%*s' "$r" ''
+}
 print_combined() {
-  local data="$1" dash_cols dash_width name_width=24 cell_width=7 i j v c s group title row line label ip org asn
-  local -a labels rows panels titles=("Popular Services" "AI Services" "Availability" "Game Services" "GeoIP Services" "CDN / Nodes" "Legend")
+  local data="$1" dash_cols dash_width name_width=24 cell_width=5 i j v c s group title row line label ip org asn
+  local -A panels=()
+  local -a labels rows titles=("Popular Services" "AI Services" "Availability" "Game Services" "GeoIP Services" "CDN / Nodes" "Legend")
   local -a keys=(popular ai availability gaming primary cdn legend)
   local summary model header='' start=${DASH_START:-0}
   # Use a UTF-8 locale for character-width calculations even under LC_ALL=C.
@@ -2742,18 +2746,24 @@ print_combined() {
   model=$(jq -c --argjson summary "$summary" '
     def ai: . as $s | (["ChatGPT (Web)", "ChatGPT (App)", "OpenAI API", "Gemini (Web)", "Gemini API", "NotebookLM", "Claude (Web)", "Claude API", "Grok (Web)", "Grok API", "DeepSeek (Web)", "DeepSeek API", "Qwen API", "Kimi API", "GLM API", "MiniMax API", "Mistral API", "Perplexity (Web)"] | index($s)) != null;
     def avail: . == "Google Search Captcha" or . == "YouTube Premium" or . == "YouTube Music" or . == "Spotify Signup" or . == "Reddit (Guest Access)";
-    . as $cols | def rows($g): ([.[] | .results[$g][]?.service] | unique) | map(. as $s | [$s, ($cols[] | ([.results[$g][]? | select(.service==$s) | (.ipv4 // .ipv6 // "N/A")][0] // "N/A") | if .=="" or .=="null" then "N/A" else . end)]);
+    . as $cols | def rows($g): ([.[] | .results[$g][]?.service] | reduce .[] as $x ([]; if index($x) == null then .+[$x] else . end)) | map(. as $s | [$s, ($cols[] | ([.results[$g][]? | select(.service==$s) | (.ipv4 // .ipv6 // "N/A")][0] // "N/A") | if .=="" or .=="null" then "N/A" else . end)]);
     {popular:(rows("custom")|map(select(.[0]|(avail or ai)|not))),ai:(rows("custom")|map(select(.[0]|ai))),availability:(rows("custom")|map(select(.[0]|avail))),gaming:rows("gaming"),primary:rows("primary"),cdn:rows("cdn"),legend:([$summary[][] | .code]|unique|map(. as $cc | [$cc, ($summary[] | (map(.n)|add // 0) as $total | (map(select(.code==$cc).n)|add // 0) as $n | if $total==0 then "N/A" elif $n==0 then "—" else ((100*$n/$total|round|tostring)+"%") end)]))}' <<< "$data") || return 1
   # Preserve full service names and all returned values, expanding cells when needed.
   while IFS= read -r v; do ((${#v}>name_width)) && name_width=${#v}; done < <(jq -r '.[][] | .[0]' <<< "$model")
-  while IFS= read -r v; do ((${#v}+1>cell_width)) && cell_width=$((${#v}+1)); done < <(jq -r '.[][] | .[1:][]' <<< "$model")
+  while IFS= read -r v; do ((${#v}+1>cell_width)) && cell_width=$((${#v}+1)); done < <(jq -r '.[][] | .[1:][] | select(. != "Challenge" and . != "HTTP OK" and . != "Redirect" and . != "Limited" and . != "Denied" and . != "Region")' <<< "$model")
   dash_width=$((4+name_width+2+cell_width*${#labels[@]}))
-  printf '%s  %s\n' "$(color HEADER 'Midas IPRegion')" "$(color NULL 'v2.2')"
+  printf '%s  %s\n' "$(color '38;5;80' 'Midas IPRegion')" "$(color NULL 'v2.3')"
   local -a identity=()
+  local location provider_width=24 ip_width=25
+  [[ $SHOW_IP == true ]] && ip_width=39
+  while IFS= read -r org; do ((${#org}>provider_width)) && provider_width=${#org}; done < <(jq -r '.[].organization // ""' <<< "$data")
+  identity+=("$(dashboard_cell Conn 12 NULL)$(dashboard_cell IP "$ip_width" NULL)$(dashboard_cell ASN 12 NULL)$(dashboard_cell Provider "$((provider_width+2))" NULL)$(color NULL Location)")
   while IFS= read -r row; do
     label=$(jq -r '.label' <<< "$row"); ip=$(jq -r '.ipv4 // .ipv6 // "N/A"' <<< "$row"); org=$(jq -r '.organization // ""' <<< "$row"); asn=$(jq -r '.asn // ""' <<< "$row")
     [[ $asn == null ]] && asn=''; [[ $org == null ]] && org=''
-    identity+=("$(dashboard_cell "$label" 12 HEADER)$(dashboard_cell "$(mask_text "$ip")" 25 TABLE_VALUE)$(color NULL "${asn:+AS${asn#AS} }$org")")
+    location=$(jq -r '.results.primary[]? | select(.service=="cloudflare.com") | (.ipv4 // .ipv6 // empty)' <<< "$row")
+    [[ $location =~ ^[A-Z]{2}$ ]] || location=N/A
+    identity+=("$(dashboard_cell "$label" 12 97)$(dashboard_cell "$(mask_text "$ip")" "$ip_width" 97)$(dashboard_cell "${asn:+AS${asn#AS}}" 12 97)$(dashboard_cell "${org:-N/A}" "$((provider_width+2))" 97)$(color 97 "$location")")
   done < <(jq -c '.[]' <<< "$data")
   local top_width=$dash_width plain
   ((dash_cols>=dash_width*2+2)) && top_width=$((dash_width*2+2))
@@ -2766,29 +2776,33 @@ print_combined() {
     rows=(); header=$(dashboard_cell "$([[ $group == legend ]] && echo CC || echo Service)" "$((name_width+2))" NULL)
     for label in "${labels[@]}"; do
       case "$label" in IPv4) label=v4;; 'IPv4 #'*) label="v4#${label##*#}";; IPv6) label=v6;; Psiphon) label=PSI;; esac
-      header+=$(dashboard_cell "$label" "$cell_width" NULL)
+      header+=$(dashboard_center "$label" "$cell_width" NULL)
     done
     rows+=("$header")
     while IFS= read -r row; do
-      s=$(jq -r '.[0]' <<< "$row"); line=$(dashboard_cell "$s" "$((name_width+2))" TABLE_VALUE)
+      s=$(jq -r '.[0]' <<< "$row"); line=$(dashboard_cell "$s" "$((name_width+2))" 97)
       for i in "${!labels[@]}"; do
         v=$(jq -r --argjson i "$((i+1))" '.[$i]' <<< "$row"); c=TABLE_VALUE
         case "$v" in Auth|"HTTP OK") c='38;5;114';; Region|Denied|ISP) c='38;5;204';; Redirect|Limited|Challenge) c='38;5;221';; N/A|N/S|—) c=NULL;; Yes) v=✓; c='38;5;114'; [[ $s == 'Google Search Captcha' ]] && c=ERROR;; No) v=×; c='38;5;204'; [[ $s == 'Google Search Captcha' ]] && { v=✓; c='38;5;114'; };; *%) c='38;5;221'; [[ ${v%\%} -ge 50 ]] && c='38;5;114';; [A-Z][A-Z]) c='38;5;221'; [[ $v == "$(jq -r --argjson i "$i" '.[$i][0].code // ""' <<< "$summary")" ]] && c='38;5;114';; esac
         # Captcha Yes means a captcha was detected, not availability.
         [[ $s == 'Google Search Captcha' && $v == ✓ && $c == ERROR ]] && v=×
-        line+=$(dashboard_cell "$v" "$cell_width" "$c")
+        case "$v" in "HTTP OK") v=HTTP;; Challenge) v=CF;; Redirect) v=Redir;; Limited) v=Limit;; Denied) v=Block;; Region) v=Geo;; esac
+        line+=$(dashboard_center "$v" "$cell_width" "$c")
       done
       rows+=("$line")
     done < <(jq -c --arg g "$group" '.[$g][]' <<< "$model")
-    panels+=("$(dashboard_panel "$title" "$dash_width" "${rows[@]}")")
+    panels[$group]=$(dashboard_panel "$title" "$dash_width" "${rows[@]}")
   done
-  for ((i=0;i<${#panels[@]};i+=2)); do
-    if ((i+1<${#panels[@]})); then dashboard_pair "${panels[i]}" "${panels[i+1]}"; else printf '%s\n' "${panels[i]}"; fi
-    printf '\n'
-  done
+  if [[ $GROUPS_TO_SHOW == all ]]; then
+    dashboard_pair "${panels[popular]:-}"$'\n'"${panels[availability]:-}" "${panels[ai]:-}"
+    dashboard_pair "${panels[gaming]:-}"$'\n'"${panels[cdn]:-}" "${panels[primary]:-}"
+    [[ -z ${panels[legend]:-} ]] || printf '%s\n' "${panels[legend]}"
+  else
+    for group in "${keys[@]}"; do [[ -z ${panels[$group]:-} ]] || printf '%s\n' "${panels[$group]}"; done
+  fi
   printf '%s\n' "$(color '38;5;114' '✓') Yes / no captcha  $(color '38;5;204' '×') No / captcha  $(color NULL 'N/A') Unknown  $(color NULL 'N/S') No IPv6 DNS"
-  printf '%s\n' "$(color NULL 'AI: Challenge = Cloudflare challenge; ISP = disallowed ISP; HTTP OK = HTTP response; Auth = authentication required; Region = explicit region denial; Denied = HTTP denial; Redirect/Limited = inconclusive')"
-  printf '%s\n' "$(color NULL "Duration: $((SECONDS-start))s  │  Checked: $(date '+%d.%m.%Y %H:%M:%S')")"
+  printf '%s\n' "$(color NULL 'AI: CF = Cloudflare challenge; ISP = disallowed ISP; HTTP = HTTP response; Auth = authentication required; Geo = region denial; Block = HTTP denial; Redir/Limit = inconclusive')"
+  dashboard_panel Summary "$top_width" "$(color NULL "Duration: $((SECONDS-start))s  |  Checked: $(date '+%d.%m.%Y %H:%M:%S')")"
 }
 
 collect_with_progress() (
