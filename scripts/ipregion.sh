@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-SCRIPT_VERSION="2.6.2"
+SCRIPT_VERSION="2.6.3"
 HEADER_WIDTH=103
 
 DEPENDENCIES=("jq" "curl" "util-linux")
@@ -3145,7 +3145,10 @@ dashboard_pair() {
   n=${#a[@]}; ((${#b[@]}>n)) && n=${#b[@]}
   for ((i=0;i<n;i++)); do
     if ((i<${#a[@]}-1)); then x=${a[i]}; elif ((i==n-1)); then x=${a[${#a[@]}-1]}; else x=$blank; fi
-    if ((i<${#b[@]}-1)); then y=${b[i]}; elif ((i==n-1)); then y=${b[${#b[@]}-1]}; else y=$blank; fi
+    if [[ "${3:-}" == compact-right ]]; then
+      # Keep the right panel's natural height without shifting the next pair.
+      if ((i<${#b[@]})); then y=${b[i]}; else y=""; fi
+    elif ((i<${#b[@]}-1)); then y=${b[i]}; elif ((i==n-1)); then y=${b[${#b[@]}-1]}; else y=$blank; fi
     printf '%s  %s\n' "$x" "$y"
   done
 }
@@ -3262,7 +3265,7 @@ print_combined() {
   statuses=""
   (( ${#status_rows[@]} == 0 )) || statuses=$(dashboard_panel 'Status Codes' "$dash_width" "${status_rows[@]}")
   if [[ $GROUPS_TO_SHOW == all ]]; then
-    dashboard_pair "${panels[popular]:-}${panels[popular]:+$'\n'}${panels[availability]:-}" "${panels[ai]:-}"
+    dashboard_pair "${panels[popular]:-}${panels[popular]:+$'\n'}${panels[availability]:-}" "${panels[ai]:-}" compact-right
     dashboard_pair "${panels[gaming]:-}${panels[gaming]:+$'\n'}${panels[cdn]:-}" "${panels[primary]:-}"
     dashboard_pair "$statuses" "${panels[legend]:-}"
   else
