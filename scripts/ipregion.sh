@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+SCRIPT_VERSION="2.5.8"
+
 DEPENDENCIES=("jq" "curl" "util-linux")
 USER_AGENT="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36"
 SPINNER_SERVICE_FILE=$(mktemp "${TMPDIR:-/tmp}/ipregion_spinner_XXXXXX")
@@ -1983,7 +1985,7 @@ ai_browser_request() {
   # The host network namespace is required for source-IP/policy routing.
   # Never pull an image, mount host files or request privileged mode.
   command -v docker >/dev/null 2>&1 || return 1
-  timeout "$((CURL_TIMEOUT + 15))s" docker run --rm --pull=never --network host \
+  timeout "$((10#$CURL_TIMEOUT + 25))s" docker run --rm --pull=never --network host \
     --entrypoint curl-impersonate lexiforest/curl-impersonate:v2.4.2 \
     -q --impersonate chrome152 --noproxy "$bypass" "${browser_args[@]}" 2>/dev/null
 }
@@ -2113,16 +2115,41 @@ geo_ai_classify() {
         esac
       fi;;
     claude)
-      if [[ $lower == *'app unavailable in region'* || $lower == *'/app-unavailable-in-region'* || $lower == *"unfortunately, claude isn't available here."* || $lower == *'unfortunately, claude isn&apos;t available here.'* || $lower == *'unfortunately, claude isn&#39;t available here.'* ]]; then printf Region; elif [[ $status == 2?? || $status == 3?? ]]; then printf Yes; else printf N/A; fi;;
+      if [[ $final =~ ^https://claude\.ai/app-unavailable-in-region([/?#]|$) ||
+            $lower == *'app unavailable in region'* ||
+            $lower == *"unfortunately, claude isn't available here."* ||
+            $lower == *'unfortunately, claude isn&apos;t available here.'* ||
+            $lower == *'unfortunately, claude isn&#39;t available here.'* ]]; then
+        printf Region
+      elif [[ $status == 2?? && $final =~ ^https://claude\.ai([/?#]|$) ]]; then
+        printf Yes
+      else printf N/A; fi;;
     gemini)
-      local re=',[0-9]+,[0-9]+,200,"([A-Z]{3})"'
-      if [[ $status != 2?? && $status != 3?? ]] || [[ ! $body =~ $re ]]; then printf N/A; return; fi
-      region=${BASH_REMATCH[1]}
+      # Match the country field observed in the actual Gemini app response.
+      # Conflicting or absent codes are inconclusive, never an arbitrary first match.
+      local -a regions=()
+      if [[ $status != 200 || ! $final =~ ^https://gemini\.google\.com/app([/?#]|$) ]]; then
+        printf N/A; return
+      fi
+      mapfile -t regions < <(grep -aoE ',2,1,200,"[A-Z]{3}"' <<< "$body" |
+        sed -E 's/.*"([A-Z]{3})"$/\1/' | sort -u)
+      if ((${#regions[@]} != 1)); then printf N/A; return; fi
+      region=${regions[0]}
+      log "$LOG_INFO" "Gemini web country: $region"
       case "$region" in RUS|BLR|CHN|PRK|IRN|CUB|SYR) printf Region;; *) printf Yes;; esac;;
     notebooklm)
-      if [[ $final == *location=unsupported* ]]; then printf Region; return; fi
       host=${final#https://}; host=${host%%/*}; host=${host%%\?*}; path=${final#https://$host}; path=${path%%\?*}
-      if [[ $final == https://* && ( $host == accounts.google.com || ( $host == *.google.com && $path == */login* ) ) ]]; then printf Yes; else printf N/A; fi;;
+      if [[ $final == https://* && ( $host == notebook.google || $host == notebook.google.com || $host == notebooklm.google.com ) &&
+            $final =~ [\?\&]location=unsupported([\&\#]|$) ]]; then
+        printf Region; return
+      fi
+      # The current app redirects to notebook.google.com, which may serve
+      # its landing page directly without a Google Accounts redirect.
+      if [[ $status == 2?? && $final == https://* ]] &&
+         { [[ $host == notebook.google.com || $host == notebooklm.google.com ]] ||
+           [[ $host == accounts.google.com && ( $path == */signin* || $path == */ServiceLogin* || $path == */login* ) ]]; }; then
+        printf Yes
+      else printf N/A; fi;;
   esac
 }
 geo_ai_probe() {
@@ -2138,6 +2165,21 @@ geo_ai_probe() {
     notebooklm) url=https://notebooklm.google.com/;;
     claude) url=https://claude.ai/; args+=(-H 'Sec-Fetch-Dest: document' -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Site: none' -H 'Sec-Fetch-User: ?1' -H 'Upgrade-Insecure-Requests: 1');;
   esac
+  # The observed Google app redirects/country field are browser-sensitive.
+  # Prefer the same browser-profile request used in the live test.
+  if [[ "$kind" == gemini || "$kind" == notebooklm ]]; then
+    local browser_timeout="$CURL_TIMEOUT"
+    ((10#$browser_timeout >= 15)) || browser_timeout=15
+    local -a browser_args=(--silent --compressed --location --max-redirs 10 --proto-redir '=https'
+      --connect-timeout "$browser_timeout" --max-time "$browser_timeout" "-$family"
+      -w '\n%{http_code}\n%{url_effective}\nCF-Mitigated:%header{cf-mitigated}')
+    [[ -z "$PROXY_ADDR" ]] || browser_args+=(--proxy "socks5h://$PROXY_ADDR")
+    [[ -z "$INTERFACE_NAME" ]] || browser_args+=(--interface "$INTERFACE_NAME")
+    if response=$(ai_browser_request "${browser_args[@]}" "$url" $SELECTED_DOH_URL); then
+      result=$(geo_ai_classify_response "$kind" "$response")
+      case "$result" in Yes|Region|No) printf '%s' "$result"; return;; esac
+    fi
+  fi
   case "$kind" in gemini|notebooklm|claude) args+=(-H 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' -H 'Accept-Language: en-US,en;q=0.9');; esac
   [[ -z "$PROXY_ADDR" ]] || args+=(--proxy "socks5h://$PROXY_ADDR")
   [[ -z "$INTERFACE_NAME" ]] || args+=(--interface "$INTERFACE_NAME")
@@ -2145,7 +2187,7 @@ geo_ai_probe() {
     result=$(geo_ai_classify_response "$kind" "$response")
   else result=N/A; fi
   # App availability still uses its mobile endpoint and JSON status.
-  if [[ "$kind" != chatgpt_app ]]; then
+  if [[ "$kind" != chatgpt_app && "$kind" != gemini && "$kind" != notebooklm ]]; then
     case "$result" in
       Yes|Region|No) ;;
       *) if response=$(ai_browser_request "${args[@]}" "$url" $SELECTED_DOH_URL); then
@@ -2181,7 +2223,52 @@ lookup_ai_chatgpt_app() {
 }
 lookup_ai_gemini_web() { ai_result_simple "$(geo_ai_probe "$1" gemini)"; }
 lookup_ai_notebooklm() { ai_result_simple "$(geo_ai_probe "$1" notebooklm)"; }
-lookup_ai_claude_web() { ai_result_simple "$(geo_ai_probe "$1" claude)"; }
+# Claude's public entry point can explicitly accept a visitor and redirect
+# to /login even though its login page then challenges automated clients.
+# Check the first response separately; never treat a challenge itself as Yes.
+claude_web_entry_classify() {
+  local response="$1" mitigated='' redirect status body
+  if [[ ${response##*$'\n'} == CF-Mitigated:* ]]; then
+    mitigated=${response##*$'\n'}; mitigated=${mitigated#CF-Mitigated:}
+    response=${response%$'\n'*}
+  fi
+  redirect=${response##*$'\n'}; redirect=${redirect#Redirect:}
+  response=${response%$'\n'*}
+  status=${response##*$'\n'}; body=${response%$'\n'*}
+  if ai_cf_challenge "$status" "$body" "$mitigated"; then printf Challenge; return; fi
+  if [[ $status == 3?? ]]; then
+    case "$redirect" in
+      https://claude.ai/app-unavailable-in-region|https://claude.ai/app-unavailable-in-region[/?#]*)
+        printf Region; return;;
+      https://claude.ai/login|https://claude.ai/login[/?#]*)
+        printf Yes; return;;
+    esac
+    printf N/A; return
+  fi
+  geo_ai_classify claude "$status" 'https://claude.ai/' "$body" "$mitigated"
+}
+claude_web_entry_probe() {
+  local family="$1" response browser_timeout="$CURL_TIMEOUT"
+  ((10#$browser_timeout >= 15)) || browser_timeout=15
+  local -a args=(--silent --compressed --connect-timeout "$browser_timeout" --max-time "$browser_timeout" "-$family"
+    -w '\n%{http_code}\nRedirect:%{redirect_url}\nCF-Mitigated:%header{cf-mitigated}')
+  [[ -z "$PROXY_ADDR" ]] || args+=(--proxy "socks5h://$PROXY_ADDR")
+  [[ -z "$INTERFACE_NAME" ]] || args+=(--interface "$INTERFACE_NAME")
+  # No --location: a legitimate login redirect must be assessed before its
+  # secondary anti-bot challenge. This is entry-point reachability only.
+  if response=$(ai_browser_request "${args[@]}" https://claude.ai/ $SELECTED_DOH_URL) ||
+     response=$(request_curl "${args[@]}" https://claude.ai/ $SELECTED_DOH_URL); then
+    claude_web_entry_classify "$response"
+  else printf N/A; fi
+}
+lookup_ai_claude_web() {
+  local result
+  result=$(claude_web_entry_probe "$1")
+  case "$result" in
+    Yes|Region|No) ai_result_simple "$result";;
+    *) ai_result_simple "$(geo_ai_probe "$1" claude)";;
+  esac
+}
 
 lookup_ai_openai_api() { ai_http_probe "$1" "https://api.openai.com/v1/models" api; }
 lookup_ai_gemini_api() { ai_http_probe "$1" "https://generativelanguage.googleapis.com/v1beta/models" api; }
@@ -2920,7 +3007,6 @@ print_combined() {
   while IFS= read -r v; do ((${#v}+1>cell_width)) && cell_width=$((${#v}+1)); done < <(jq -r '.[][] | .[1:][] | select(. != "Challenge" and . != "HTTP OK" and . != "Redirect" and . != "Limited" and . != "Denied" and . != "Region")' <<< "$model")
   dash_width=$((4+name_width+2+cell_width*${#labels[@]}))
   if ((dash_width<42)); then name_width=$((name_width+42-dash_width)); dash_width=42; fi
-  printf '%s  %s\n' "$(color '38;5;80' 'Midas IPRegion')" "$(color NULL 'v2.5.5')"
   local -a identity=()
   local location provider_width=24 ip_width=25
   [[ $SHOW_IP == true ]] && ip_width=39
@@ -2936,6 +3022,10 @@ print_combined() {
   local top_width=$dash_width plain
   ((dash_cols>=dash_width*2+2)) && top_width=$((dash_width*2+2))
   for line in "${identity[@]}"; do plain=$(sed -E $'s/\033\\[[0-9;]*m//g' <<< "$line"); ((${#plain}+4>top_width)) && top_width=$((${#plain}+4)); done
+  local brand="MIDAS IPRegion" version="v$SCRIPT_VERSION" rule_width
+  rule_width=$((top_width-${#brand}-${#version}-2))
+  ((rule_width<1)) && rule_width=1
+  printf '%s %s %s\n' "$(color '1;38;5;80' "$brand")" "$(color '38;5;103' "$(dashboard_repeat '─' "$rule_width")")" "$(color NULL "$version")"
   dashboard_panel Connections "$top_width" "${identity[@]}"; printf '\n'
   for ((j=0;j<${#keys[@]};j++)); do
     group=${keys[j]}; title=${titles[j]}
