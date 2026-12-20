@@ -2757,7 +2757,7 @@ dashboard_center() {
 }
 print_combined() {
   local data="$1" dash_cols dash_width name_width=24 cell_width=7 i j v c s group title row line label ip org asn
-  local -A panels=()
+  local -A panels=() seen_status=()
   local -a labels rows titles=("Popular Services" "AI Services" "Availability" "Game Services" "GeoIP Services" "CDN / Nodes" "Legend")
   local -a keys=(popular ai availability gaming primary cdn legend)
   local summary model header='' start=${DASH_START:-0}
@@ -2777,7 +2777,7 @@ print_combined() {
   while IFS= read -r v; do ((${#v}+1>cell_width)) && cell_width=$((${#v}+1)); done < <(jq -r '.[][] | .[1:][] | select(. != "Challenge" and . != "HTTP OK" and . != "Redirect" and . != "Limited" and . != "Denied" and . != "Region")' <<< "$model")
   dash_width=$((4+name_width+2+cell_width*${#labels[@]}))
   if ((dash_width<42)); then name_width=$((name_width+42-dash_width)); dash_width=42; fi
-  printf '%s  %s\n' "$(color '38;5;80' 'Midas IPRegion')" "$(color NULL 'v2.5')"
+  printf '%s  %s\n' "$(color '38;5;80' 'Midas IPRegion')" "$(color NULL 'v2.5.2')"
   local -a identity=()
   local location provider_width=24 ip_width=25
   [[ $SHOW_IP == true ]] && ip_width=39
@@ -2812,34 +2812,58 @@ print_combined() {
         # Captcha Yes means a captcha was detected, not availability.
         [[ $s == 'Google Search Captcha' && $v == ✓ && $c == ERROR ]] && v=×
         case "$v" in "HTTP OK") v=HTTP;; Challenge) v=CF;; Redirect) v=Redir;; Limited) v=Limit;; Denied) v=Block;; Region) v=Geo;; esac
+        # Record only final, visibly rendered service status tokens.
+        # This also handles the reversed Google Captcha Yes/No semantics.
+        if [[ "$group" != legend ]]; then
+          case "$v" in ✓|×|Auth|HTTP|Geo|Block|ISP|CF|Redir|Limit|N/S|N/A)
+            seen_status["$v"]=1 ;;
+          esac
+        fi
         line+=$(dashboard_center "$v" "$cell_width" "$c")
       done
       rows+=("$line")
     done < <(jq -c --arg g "$group" '.[$g][]' <<< "$model")
     panels[$group]=$(dashboard_panel "$title" "$dash_width" "${rows[@]}")
   done
-  local statuses
-  statuses=$(dashboard_panel 'Status Codes' "$dash_width" \
-    "$(dashboard_cell '✓' 7 '38;5;114')Yes / no captcha" \
-    "$(dashboard_cell '×' 7 '38;5;204')No / captcha" \
-    "$(dashboard_cell Auth 7 '38;5;114')Authentication required" \
-    "$(dashboard_cell HTTP 7 '38;5;114')HTTP response only" \
-    "$(dashboard_cell Geo 7 '38;5;204')Region denied" \
-    "$(dashboard_cell Block 7 '38;5;204')HTTP access denied" \
-    "$(dashboard_cell ISP 7 '38;5;204')Disallowed ISP" \
-    "$(dashboard_cell CF 7 '38;5;221')Cloudflare challenge" \
-    "$(dashboard_cell Redir 7 '38;5;221')Redirect / inconclusive" \
-    "$(dashboard_cell Limit 7 '38;5;221')Rate limited" \
-    "$(dashboard_cell N/S 7 NULL)No IPv6 DNS" \
-    "$(dashboard_cell N/A 7 NULL)Unknown" \
-    "$(dashboard_cell '—' 7 NULL)No country matches")
+  # Compact, two-column status legend containing only displayed statuses.
+  # Use shorter descriptions only when the dashboard width requires it.
+  local statuses status_col status_desc_width status_code status_desc
+  local -a status_codes=('✓' '×' Auth HTTP Geo Block ISP CF Redir Limit N/S N/A)
+  local -a status_colors=('38;5;114' '38;5;204' '38;5;114' '38;5;114' '38;5;204' '38;5;204' '38;5;204' '38;5;221' '38;5;221' '38;5;221' NULL NULL)
+  local -a status_full=('Yes / no captcha' 'No / captcha' 'Auth required' 'HTTP response only' 'Region denied' 'HTTP access denied' 'Disallowed ISP' 'Cloudflare challenge' 'Redirect / inconclusive' 'Rate limited' 'No IPv6 DNS' 'Unknown')
+  local -a status_short=('Yes / clear' 'No / captcha' 'Login needed' 'HTTP only' 'Geo denied' 'HTTP denied' 'ISP denied' 'CF challenge' 'Redirect / ?' 'Rate limited' 'No IPv6 DNS' 'Unknown')
+  local -a status_rows=() status_indices=()
+  local status_index status_side status_pos status_half
+  for status_index in "${!status_codes[@]}"; do
+    [[ -z ${seen_status[${status_codes[status_index]}]:-} ]] || status_indices+=("$status_index")
+  done
+  status_half=$(( (${#status_indices[@]} + 1) / 2 ))
+  status_col=$(( (dash_width-6)/2 ))
+  status_desc_width=$((status_col-6))
+  for ((i=0;i<status_half;i++)); do
+    line=''
+    for status_side in 0 1; do
+      status_pos=$((i+status_side*status_half))
+      ((status_pos<${#status_indices[@]})) || continue
+      status_index=${status_indices[status_pos]}
+      status_code="${status_codes[status_index]}"
+      status_desc="${status_full[status_index]}"
+      ((${#status_desc}<=status_desc_width)) || status_desc="${status_short[status_index]}"
+      ((status_side==0)) || line+='  '
+      line+="$(dashboard_cell "$status_code" 6 "${status_colors[status_index]}")"
+      line+="$(dashboard_cell "$status_desc" "$status_desc_width" TABLE_VALUE)"
+    done
+    status_rows+=("$line")
+  done
+  statuses=""
+  (( ${#status_rows[@]} == 0 )) || statuses=$(dashboard_panel 'Status Codes' "$dash_width" "${status_rows[@]}")
   if [[ $GROUPS_TO_SHOW == all ]]; then
     dashboard_pair "${panels[popular]:-}${panels[popular]:+$'\n'}${panels[availability]:-}" "${panels[ai]:-}"
     dashboard_pair "${panels[gaming]:-}${panels[gaming]:+$'\n'}${panels[cdn]:-}" "${panels[primary]:-}"
     dashboard_pair "${panels[legend]:-}" "$statuses"
   else
     for group in "${keys[@]}"; do [[ -z ${panels[$group]:-} ]] || printf '%s\n' "${panels[$group]}"; done
-    printf '%s\n' "$statuses"
+    [[ -z "$statuses" ]] || printf '%s\n' "$statuses"
   fi
   dashboard_panel Summary "$top_width" "$(color NULL "Duration: $((SECONDS-start))s  |  Checked: $(date '+%d.%m.%Y %H:%M:%S')")"
 }
@@ -2906,8 +2930,10 @@ entrypoint() {
       native6=$(iface_addresses 6 "$iface" | awk 'tolower($0) ~ /^[23][0-9a-f]*:/ {print; exit}')
       [[ -n "$native6" ]] && break
     done < <({ native_interfaces 6; native_interfaces 4; } | awk '!seen[$0]++')
-    result=$(collect_with_progress IPv6 "$native6" 6) || return 1
-    outputs+=("$result")
+    if [[ -n "$native6" ]]; then
+      result=$(collect_with_progress IPv6 "$native6" 6) || return 1
+      [[ $(jq -r '.ipv6 // empty' <<< "$result") == "" ]] || outputs+=("$result")
+    fi
   fi
   for name in WARP Psiphon; do
     iface=$(find_tunnel_iface "${name,,}") || iface=""
@@ -2919,6 +2945,8 @@ entrypoint() {
         [[ -n "$addr" ]] || continue
         [[ "$name" != WARP ]] || addr="$iface"
         result=$(collect_with_progress "$name v$family" "$addr" "$family") || return 1
+        # Do not keep an empty IPv6 column for a tunnel without public IPv6.
+        if [[ "$family" == 6 && $(jq -r '.ipv6 // empty' <<< "$result") == "" ]]; then continue; fi
         outputs+=("$result")
       done
     elif [[ "$name" == Psiphon && "$IPV6_ONLY" != true ]]; then
@@ -2935,6 +2963,11 @@ entrypoint() {
       fi
     fi
   done
+  if (( ${#outputs[@]} == 0 )); then
+    if [[ -n ${SPINNER_LABEL_FILE:-} ]]; then spinner_stop; fi
+    if [[ "$JSON_OUTPUT" == true ]]; then printf '{"sources":[]}\n'; else printf 'No available IP connections.\n'; fi
+    return 0
+  fi
   data=$(printf '%s\n' "${outputs[@]}" | jq -s '.') || return 1
   if [[ -n ${SPINNER_LABEL_FILE:-} ]]; then spinner_stop; fi
   if [[ $JSON_OUTPUT == true ]]; then jq '{sources:.}' <<< "$data" | mask_json; else clear_interactive_screen; print_combined "$data"; fi
