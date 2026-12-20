@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
-SCRIPT_VERSION="2.6.0"
+SCRIPT_VERSION="2.6.1"
+HEADER_WIDTH=103
 
 DEPENDENCIES=("jq" "curl" "util-linux")
 USER_AGENT="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36"
@@ -1111,9 +1112,7 @@ spinner_start() {
   # The title stays above the animated line instead of being repainted each frame.
   cols=$(tput cols 2>/dev/null </dev/tty) || cols=80
   [[ $cols =~ ^[0-9]+$ ]] && ((cols > 2)) || cols=80
-  local preview_width
-  preview_width=$(dashboard_preview_width "$cols" "${2:-1}")
-  dashboard_header "$preview_width" >&2
+  dashboard_header "$cols" >&2
   printf '\033[?25l' >&2
   (
     while :; do
@@ -3067,27 +3066,6 @@ find_psiphon_proxy_addr() {
   printf '%s' "$proxy_addr"
 }
 
-dashboard_preview_columns() {
-  local count="$1" iface name family addr
-  if [[ "$IPV4_ONLY" != true && -n $(find_native_ipv6) ]]; then
-    ((count+=1))
-  fi
-  for name in WARP Psiphon; do
-    iface=$(find_tunnel_iface "${name,,}") || iface=""
-    if [[ -n "$iface" ]]; then
-      for family in 4 6; do
-        [[ "$family" != 4 || "$IPV6_ONLY" != true ]] || continue
-        [[ "$family" != 6 || "$IPV4_ONLY" != true ]] || continue
-        addr=$(iface_addresses "$family" "$iface" | head -n1)
-        [[ -z "$addr" ]] || ((count+=1))
-      done
-    elif [[ "$name" == Psiphon && "$IPV6_ONLY" != true && -n $(find_psiphon_proxy_addr) ]]; then
-      ((count+=1))
-    fi
-  done
-  printf '%s\n' "$count"
-}
-
 collect_column() (
   local label="$1" addr="$2" family="$3" mode="${4:-bind}"
   local PROBE_CACHE_DIR
@@ -3123,7 +3101,8 @@ collect_column() (
 # Dashboard rendering: no network requests or additional dependencies.
 dashboard_repeat() { local s; printf -v s '%*s' "$2" ''; printf '%s' "${s// /$1}"; }
 dashboard_header() {
-  local width="$1" brand=" MIDAS IPRegion" version="v$SCRIPT_VERSION" rule_width
+  local cols="$1" width brand=" MIDAS IPRegion" version="v$SCRIPT_VERSION" rule_width
+  width=$(dashboard_header_width "$cols")
   rule_width=$((width-${#brand}-${#version}-2))
   if ((rule_width<1)); then
     printf '%s %s\n' "$(color '1;38;5;80' "$brand")" "$(color NULL "$version")"
@@ -3131,20 +3110,14 @@ dashboard_header() {
     printf '%s %s %s\n' "$(color '1;38;5;80' "$brand")" "$(color '38;5;103' "$(dashboard_repeat '─' "$rule_width")")" "$(color NULL "$version")"
   fi
 }
-# Predict the dashboard width using the planned connection columns and its
-# minimum cell widths. Provider names and actual values can widen the final view.
-dashboard_preview_width() {
-  local cols="$1" count="$2" panel top identity=87
-  ((count<1)) && count=1
-  panel=$((30+7*count))
-  ((panel<42)) && panel=42
-  top=$panel
-  ((cols>=panel*2+2)) && top=$((panel*2+2))
-  [[ $SHOW_IP == true ]] && identity=101
-  ((identity>top)) && top=$identity
-  ((top>cols)) && top=$cols
-  printf '%s\n' "$((top-1))"
+# Fixed header width independent of connection count and provider names.
+dashboard_header_width() {
+  local cols="$1" width="$HEADER_WIDTH"
+  [[ "$cols" =~ ^[0-9]+$ ]] && ((cols>2)) || cols=80
+  ((width<cols)) || width=$((cols-1))
+  printf '%s\n' "$width"
 }
+
 dashboard_cell() {
   local v="$1" w="$2" c="$3" pad
   # All data cells use ASCII except the explicitly one-cell status glyphs.
@@ -3219,7 +3192,11 @@ print_combined() {
   local top_width=$dash_width plain
   ((dash_cols>=dash_width*2+2)) && top_width=$((dash_width*2+2))
   for line in "${identity[@]}"; do plain=$(sed -E $'s/\033\\[[0-9;]*m//g' <<< "$line"); ((${#plain}+4>top_width)) && top_width=$((${#plain}+4)); done
-  dashboard_header "$((top_width-1))"
+  # The top panels must not be narrower than the fixed header when space permits.
+  local header_width
+  header_width=$(dashboard_header_width "$dash_cols")
+  ((top_width>header_width)) || top_width=$((header_width+1))
+  dashboard_header "$dash_cols"
   dashboard_panel Connections "$top_width" "${identity[@]}"; printf '\n'
   for ((j=0;j<${#keys[@]};j++)); do
     group=${keys[j]}; title=${titles[j]}
@@ -3344,7 +3321,7 @@ entrypoint() {
     trap 'spinner_stop' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    spinner_start "" "$(dashboard_preview_columns "${#addresses[@]}")"
+    spinner_start ""
   fi
   for addr in "${addresses[@]}"; do
     ((n+=1)); label=IPv4; ((n==1)) || label="IPv4 #$n"
