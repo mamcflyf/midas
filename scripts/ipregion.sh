@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-SCRIPT_VERSION="2.5.10"
+SCRIPT_VERSION="2.5.11"
 
 DEPENDENCIES=("jq" "curl" "util-linux")
 USER_AGENT="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36"
@@ -1013,7 +1013,9 @@ spinner_start() {
   # The title stays above the animated line instead of being repainted each frame.
   cols=$(tput cols 2>/dev/null </dev/tty) || cols=80
   [[ $cols =~ ^[0-9]+$ ]] && ((cols > 2)) || cols=80
-  dashboard_header "$((cols-1))" >&2
+  local preview_width
+  preview_width=$(dashboard_preview_width "$cols" "${2:-1}")
+  dashboard_header "$preview_width" >&2
   printf '\033[?25l' >&2
   (
     while :; do
@@ -1320,6 +1322,7 @@ classify_ipv6_failure() {
   case "$result" in ''|null|N/A) ;; *) printf '%s' "$result"; return;; esac
   case "$service" in
     AI_CHATGPT_APP) hosts=(ios.chat.openai.com android.chat.openai.com);;
+    REDDIT|REDDIT_GUEST_ACCESS) hosts=(www.reddit.com);;
     DEEZER) hosts=(www.deezer.com);;
     TIKTOK) hosts=(www.tiktok.com);;
     OOKLA_SPEEDTEST) hosts=(www.speedtest.net);;
@@ -2329,11 +2332,14 @@ lookup_deezer() {
 }
 
 
+# The mobile country endpoint and the public website measure different things.
+# Keep a valid country code, but fall back to verified web reachability when
+# the anonymous mobile token/GraphQL endpoint no longer returns a country.
 lookup_reddit() {
   local ip_version="$1"
   local basic_access_token="Basic b2hYcG9xclpZdWIxa2c6"
   local user_agent="Reddit/Version 2025.29.0/Build 2529021/Android 13"
-  local response access_token
+  local response access_token country
 
   response=$(make_request POST "https://www.reddit.com/auth/v2/oauth/access-token/loid" \
     --ip-version "$ip_version" \
@@ -2341,32 +2347,83 @@ lookup_reddit() {
     --header "Authorization: $basic_access_token" \
     --json '{"scopes":["email"]}')
 
-  access_token=$(process_json "$response" ".access_token")
+  access_token=$(jq -er '.access_token | select(type=="string" and length>0)' <<< "$response" 2>/dev/null) || access_token=""
+  if [[ -n "$access_token" ]]; then
+    response=$(make_request POST "https://gql-fed.reddit.com" \
+      --ip-version "$ip_version" \
+      --user-agent "$user_agent" \
+      --header "Authorization: Bearer $access_token" \
+      --json '{"operationName":"UserLocation","variables":{},"extensions":{"persistedQuery":{"version":1,"sha256Hash":"f07de258c54537e24d7856080f662c1b1268210251e5789c8c08f20d76cc8ab2"}}}')
+    country=$(jq -er '.data.userLocation.countryCode | select(type=="string")' <<< "$response" 2>/dev/null) || country=""
+    if [[ $country =~ ^[A-Z]{2}$ ]]; then printf '%s' "$country"; return; fi
+  fi
+  reddit_web_probe "$ip_version"
+}
 
-  response=$(make_request POST "https://gql-fed.reddit.com" \
-    --ip-version "$ip_version" \
-    --user-agent "$user_agent" \
-    --header "Authorization: Bearer $access_token" \
-    --json '{"operationName":"UserLocation","variables":{},"extensions":{"persistedQuery":{"version":1,"sha256Hash":"f07de258c54537e24d7856080f662c1b1268210251e5789c8c08f20d76cc8ab2"}}}')
+reddit_web_classify() {
+  local response="$1" mitigated="" final status body lower
+  if [[ ${response##*$'\n'} == CF-Mitigated:* ]]; then
+    mitigated=${response##*$'\n'}; mitigated=${mitigated#CF-Mitigated:}
+    response=${response%$'\n'*}
+  fi
+  final=${response##*$'\n'}; response=${response%$'\n'*}
+  status=${response##*$'\n'}; body=${response%$'\n'*}
+  lower=${body,,}
+  if ai_cf_challenge "$status" "$body" "$mitigated"; then printf N/A; return; fi
+  if [[ ! $final =~ ^https://(www\.|old\.|new\.)?reddit\.com([/?#]|$) ]]; then
+    printf N/A; return
+  fi
+  if [[ "$status" == 451 ]]; then printf No; return; fi
+  if [[ "$status" == 403 ]] &&
+     [[ $lower == *'blocked by network security'* || $lower == *'request has been blocked'* ||
+        $lower == *'you have been blocked'* ]]; then
+    printf No; return
+  fi
+  # The guest path must not force authentication/consent, and a 2xx error
+  # or challenge page is not proof of public content.
+  if [[ "$status" == 2?? ]] &&
+     [[ ! $final =~ ^https://(www\.|old\.|new\.)?reddit\.com/(login|register|account/login|auth|consent)([/?#]|$) ]] &&
+     [[ $lower != *'cf_chl_opt'* && $lower != *'just a moment'* ]] &&
+     [[ $lower == *'<shreddit-app'* || $lower == *'<shreddit-post'* ||
+        $lower == *'id="sitetable"'* ]]; then
+    printf Yes
+  else
+    printf N/A
+  fi
+}
 
-  process_json "$response" ".data.userLocation.countryCode"
+reddit_web_probe() {
+  local family="$1" response result=N/A browser_result browser_timeout="$CURL_TIMEOUT"
+  ((10#$browser_timeout >= 15)) || browser_timeout=15
+  local -a args=(--silent --compressed --location --max-redirs 10 --proto-redir '=https'
+    --connect-timeout "$CURL_TIMEOUT" --max-time "$CURL_TIMEOUT" "-$family" -A "$USER_AGENT"
+    -w '\n%{http_code}\n%{url_effective}\nCF-Mitigated:%header{cf-mitigated}')
+  local -a browser_args=(--silent --compressed --location --max-redirs 10 --proto-redir '=https'
+    --connect-timeout "$browser_timeout" --max-time "$browser_timeout" "-$family"
+    -w '\n%{http_code}\n%{url_effective}\nCF-Mitigated:%header{cf-mitigated}')
+  [[ -z "$PROXY_ADDR" ]] || browser_args+=(--proxy "socks5h://$PROXY_ADDR")
+  [[ -z "$INTERFACE_NAME" ]] || browser_args+=(--interface "$INTERFACE_NAME")
+  if response=$(request_curl "${args[@]}" https://www.reddit.com/ $SELECTED_DOH_URL); then
+    result=$(reddit_web_classify "$response")
+  fi
+  if [[ "$result" != Yes ]]; then
+    if response=$(ai_browser_request "${browser_args[@]}" https://www.reddit.com/ $SELECTED_DOH_URL); then
+      browser_result=$(reddit_web_classify "$response")
+      # A browser challenge is inconclusive, not proof of region blocking.
+      result=$browser_result
+    fi
+  fi
+  printf '%s' "$result"
 }
 
 lookup_reddit_guest_access() {
-  local ip_version="$1"
-  local response is_available color_name
-
-  response=$(make_request GET "https://www.reddit.com" --ip-version "$ip_version" --user-agent "$USER_AGENT")
-
-  if [[ -n "$response" ]]; then
-    is_available="Yes"
-    color_name="SERVICE"
-  else
-    is_available="No"
-    color_name="HEART"
-  fi
-
-  print_value_or_colored "$is_available" "$color_name"
+  local result
+  result=$(reddit_web_probe "$1")
+  case "$result" in
+    Yes) print_value_or_colored "$result" SERVICE;;
+    No) print_value_or_colored "$result" HEART;;
+    *) printf '%s' "$result";;
+  esac
 }
 
 lookup_youtube() {
@@ -2921,6 +2978,48 @@ find_tunnel_iface() {
     return 1
 }
 
+# Read-only local discovery, shared by the dashboard preview and actual checks.
+find_native_ipv6() {
+  local iface native6
+  while IFS= read -r iface; do
+    native6=$(iface_addresses 6 "$iface" | awk 'tolower($0) ~ /^[23][0-9a-f]*:/ {print; exit}')
+    if [[ -n "$native6" ]]; then printf '%s\n' "$native6"; return 0; fi
+  done < <({ native_interfaces 6; native_interfaces 4; } | awk '!seen[$0]++')
+  return 0
+}
+
+find_psiphon_proxy_addr() {
+  local proxy_addr
+  proxy_addr=$(ss -H -lntp 2>/dev/null | awk '/"psiphon"/ && $4 ~ /:1080$/ {print $4; exit}')
+  [[ "$proxy_addr" != 0.0.0.0:1080 ]] || proxy_addr=127.0.0.1:1080
+  if [[ -z "$proxy_addr" ]] && command -v docker >/dev/null 2>&1 &&
+     [[ $(timeout 2s docker inspect -f '{{.State.Running}}' vps-psiphon 2>/dev/null) == true ]]; then
+    proxy_addr=172.17.0.1:1080
+  fi
+  printf '%s' "$proxy_addr"
+}
+
+dashboard_preview_columns() {
+  local count="$1" iface name family addr
+  if [[ "$IPV4_ONLY" != true && -n $(find_native_ipv6) ]]; then
+    ((count+=1))
+  fi
+  for name in WARP Psiphon; do
+    iface=$(find_tunnel_iface "${name,,}") || iface=""
+    if [[ -n "$iface" ]]; then
+      for family in 4 6; do
+        [[ "$family" != 4 || "$IPV6_ONLY" != true ]] || continue
+        [[ "$family" != 6 || "$IPV4_ONLY" != true ]] || continue
+        addr=$(iface_addresses "$family" "$iface" | head -n1)
+        [[ -z "$addr" ]] || ((count+=1))
+      done
+    elif [[ "$name" == Psiphon && "$IPV6_ONLY" != true && -n $(find_psiphon_proxy_addr) ]]; then
+      ((count+=1))
+    fi
+  done
+  printf '%s\n' "$count"
+}
+
 collect_column() (
   local label="$1" addr="$2" family="$3" mode="${4:-bind}"
   JSON_OUTPUT=true
@@ -2960,6 +3059,20 @@ dashboard_header() {
   else
     printf '%s %s %s\n' "$(color '1;38;5;80' "$brand")" "$(color '38;5;103' "$(dashboard_repeat '─' "$rule_width")")" "$(color NULL "$version")"
   fi
+}
+# Predict the dashboard width using the planned connection columns and its
+# minimum cell widths. Provider names and actual values can widen the final view.
+dashboard_preview_width() {
+  local cols="$1" count="$2" panel top identity=87
+  ((count<1)) && count=1
+  panel=$((30+7*count))
+  ((panel<42)) && panel=42
+  top=$panel
+  ((cols>=panel*2+2)) && top=$((panel*2+2))
+  [[ $SHOW_IP == true ]] && identity=101
+  ((identity>top)) && top=$identity
+  ((top>cols)) && top=$cols
+  printf '%s\n' "$((top-1))"
 }
 dashboard_cell() {
   local v="$1" w="$2" c="$3" pad
@@ -3035,7 +3148,7 @@ print_combined() {
   local top_width=$dash_width plain
   ((dash_cols>=dash_width*2+2)) && top_width=$((dash_width*2+2))
   for line in "${identity[@]}"; do plain=$(sed -E $'s/\033\\[[0-9;]*m//g' <<< "$line"); ((${#plain}+4>top_width)) && top_width=$((${#plain}+4)); done
-  dashboard_header "$top_width"
+  dashboard_header "$((top_width-1))"
   dashboard_panel Connections "$top_width" "${identity[@]}"; printf '\n'
   for ((j=0;j<${#keys[@]};j++)); do
     group=${keys[j]}; title=${titles[j]}
@@ -3160,7 +3273,7 @@ entrypoint() {
     trap 'spinner_stop' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    spinner_start
+    spinner_start "" "$(dashboard_preview_columns "${#addresses[@]}")"
   fi
   for addr in "${addresses[@]}"; do
     ((n+=1)); label=IPv4; ((n==1)) || label="IPv4 #$n"
@@ -3168,11 +3281,7 @@ entrypoint() {
     outputs+=("$result")
   done
   if [[ "$IPV4_ONLY" != true ]]; then
-    native6=""
-    while IFS= read -r iface; do
-      native6=$(iface_addresses 6 "$iface" | awk 'tolower($0) ~ /^[23][0-9a-f]*:/ {print; exit}')
-      [[ -n "$native6" ]] && break
-    done < <({ native_interfaces 6; native_interfaces 4; } | awk '!seen[$0]++')
+    native6=$(find_native_ipv6)
     if [[ -n "$native6" ]]; then
       result=$(collect_with_progress IPv6 "$native6" 6) || return 1
       [[ $(jq -r '.ipv6 // empty' <<< "$result") == "" ]] || outputs+=("$result")
@@ -3194,12 +3303,7 @@ entrypoint() {
       done
     elif [[ "$name" == Psiphon && "$IPV6_ONLY" != true ]]; then
       # Legacy SOCKS5, only when no packet tunnel exists.
-      proxy_addr=$(ss -H -lntp 2>/dev/null | awk '/"psiphon"/ && $4 ~ /:1080$/ {print $4; exit}')
-      [[ "$proxy_addr" != 0.0.0.0:1080 ]] || proxy_addr=127.0.0.1:1080
-      if [[ -z "$proxy_addr" ]] && command -v docker >/dev/null 2>&1 &&
-         [[ $(timeout 2s docker inspect -f '{{.State.Running}}' vps-psiphon 2>/dev/null) == true ]]; then
-        proxy_addr=172.17.0.1:1080
-      fi
+      proxy_addr=$(find_psiphon_proxy_addr)
       if [[ -n "$proxy_addr" ]]; then
         result=$(collect_with_progress "Psiphon v4" "$proxy_addr" 4 proxy) || return 1
         outputs+=("$result")
