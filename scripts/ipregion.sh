@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-SCRIPT_VERSION="2.5.8"
+SCRIPT_VERSION="2.5.10"
 
 DEPENDENCIES=("jq" "curl" "util-linux")
 USER_AGENT="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36"
@@ -1010,6 +1010,10 @@ spinner_start() {
   local -a frames=('⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏')
   [[ -t 2 && -n ${TERM:-} && ${TERM:-} != dumb ]] || return 0
   spinner_running=true
+  # The title stays above the animated line instead of being repainted each frame.
+  cols=$(tput cols 2>/dev/null </dev/tty) || cols=80
+  [[ $cols =~ ^[0-9]+$ ]] && ((cols > 2)) || cols=80
+  dashboard_header "$((cols-1))" >&2
   printf '\033[?25l' >&2
   (
     while :; do
@@ -2948,6 +2952,15 @@ collect_column() (
 
 # Dashboard rendering: no network requests or additional dependencies.
 dashboard_repeat() { local s; printf -v s '%*s' "$2" ''; printf '%s' "${s// /$1}"; }
+dashboard_header() {
+  local width="$1" brand=" MIDAS IPRegion" version="v$SCRIPT_VERSION" rule_width
+  rule_width=$((width-${#brand}-${#version}-2))
+  if ((rule_width<1)); then
+    printf '%s %s\n' "$(color '1;38;5;80' "$brand")" "$(color NULL "$version")"
+  else
+    printf '%s %s %s\n' "$(color '1;38;5;80' "$brand")" "$(color '38;5;103' "$(dashboard_repeat '─' "$rule_width")")" "$(color NULL "$version")"
+  fi
+}
 dashboard_cell() {
   local v="$1" w="$2" c="$3" pad
   # All data cells use ASCII except the explicitly one-cell status glyphs.
@@ -3022,10 +3035,7 @@ print_combined() {
   local top_width=$dash_width plain
   ((dash_cols>=dash_width*2+2)) && top_width=$((dash_width*2+2))
   for line in "${identity[@]}"; do plain=$(sed -E $'s/\033\\[[0-9;]*m//g' <<< "$line"); ((${#plain}+4>top_width)) && top_width=$((${#plain}+4)); done
-  local brand="MIDAS IPRegion" version="v$SCRIPT_VERSION" rule_width
-  rule_width=$((top_width-${#brand}-${#version}-2))
-  ((rule_width<1)) && rule_width=1
-  printf '%s %s %s\n' "$(color '1;38;5;80' "$brand")" "$(color '38;5;103' "$(dashboard_repeat '─' "$rule_width")")" "$(color NULL "$version")"
+  dashboard_header "$top_width"
   dashboard_panel Connections "$top_width" "${identity[@]}"; printf '\n'
   for ((j=0;j<${#keys[@]};j++)); do
     group=${keys[j]}; title=${titles[j]}
