@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-SCRIPT_VERSION="2.6.1"
+SCRIPT_VERSION="2.6.2"
 HEADER_WIDTH=103
 
 DEPENDENCIES=("jq" "curl" "util-linux")
@@ -3264,7 +3264,7 @@ print_combined() {
   if [[ $GROUPS_TO_SHOW == all ]]; then
     dashboard_pair "${panels[popular]:-}${panels[popular]:+$'\n'}${panels[availability]:-}" "${panels[ai]:-}"
     dashboard_pair "${panels[gaming]:-}${panels[gaming]:+$'\n'}${panels[cdn]:-}" "${panels[primary]:-}"
-    dashboard_pair "${panels[legend]:-}" "$statuses"
+    dashboard_pair "$statuses" "${panels[legend]:-}"
   else
     for group in "${keys[@]}"; do [[ -z ${panels[$group]:-} ]] || printf '%s\n' "${panels[$group]}"; done
     [[ -z "$statuses" ]] || printf '%s\n' "$statuses"
