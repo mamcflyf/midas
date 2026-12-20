@@ -1313,6 +1313,7 @@ classify_ipv6_failure() {
   local -a hosts=()
   case "$result" in ''|null|N/A) ;; *) printf '%s' "$result"; return;; esac
   case "$service" in
+    AI_CHATGPT_APP) hosts=(ios.chat.openai.com android.chat.openai.com);;
     DEEZER) hosts=(www.deezer.com);;
     TIKTOK) hosts=(www.tiktok.com);;
     OOKLA_SPEEDTEST) hosts=(www.speedtest.net);;
@@ -2003,7 +2004,26 @@ geo_ai_classify() {
     chatgpt_web)
       if [[ $lower == *unsupported_country* ]]; then printf Region; elif [[ $status == 2?? ]]; then printf Yes; else printf N/A; fi;;
     chatgpt_app)
-      if [[ $lower == *'disallowed isp'* ]]; then printf ISP; elif [[ $lower == *'been blocked'* ]]; then printf Denied; elif [[ $status == 2?? ]]; then printf Yes; else printf N/A; fi;;
+      # A mobile server-status response is more informative than the host root.
+      # Do not interpret a generic 200/403, web redirect or Cloudflare page as success.
+      if [[ $lower == *'disallowed isp'* || $lower == *disallowed_isp* ]]; then
+        printf ISP
+      elif [[ $lower == *unsupported_country* || $lower == *unsupported_region* || $lower == *country_not_supported* || $lower == *'not available in your country or region'* ]]; then
+        printf Region
+      elif [[ $lower == *'been blocked'* ]]; then
+        printf Denied
+      elif [[ $status == 2?? && $final =~ ^https://(ios|android)\.chat\.openai\.com/ ]] &&
+           jq -e 'type == "object" and .status == "normal" and (.error == null)' >/dev/null 2>&1 <<< "$body"; then
+        printf Yes
+      else
+        case "$status" in
+          401) printf Auth;;
+          403|451) printf Denied;;
+          429) printf Limited;;
+          3??) printf Redirect;;
+          *) printf N/A;;
+        esac
+      fi;;
     claude)
       if [[ $lower == *'app unavailable in region'* || $lower == *'/app-unavailable-in-region'* || $lower == *"unfortunately, claude isn't available here."* || $lower == *'unfortunately, claude isn&apos;t available here.'* || $lower == *'unfortunately, claude isn&#39;t available here.'* ]]; then printf Region; elif [[ $status == 2?? || $status == 3?? ]]; then printf Yes; else printf N/A; fi;;
     gemini)
@@ -2018,11 +2038,14 @@ geo_ai_classify() {
   esac
 }
 geo_ai_probe() {
-  local family="$1" kind="$2" url response status final body
+  local family="$1" kind="$2" platform="${3:-ios}" url response status final body
   local -a args=(--silent --compressed --location --max-redirs 10 --proto-redir '=https' --connect-timeout "$CURL_TIMEOUT" --max-time "$CURL_TIMEOUT" "-$family" -A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36' -w '\n%{http_code}\n%{url_effective}')
   case "$kind" in
     chatgpt_web) url=https://api.openai.com/compliance/cookie_requirements;;
-    chatgpt_app) url=https://ios.chat.openai.com;;
+    chatgpt_app)
+      case "$platform" in ios|android) ;; *) printf N/A; return;; esac
+      url="https://$platform.chat.openai.com/public-api/mobile/server_status/v1"
+      args+=(-H 'Accept: application/json');;
     gemini) url=https://gemini.google.com/app;;
     notebooklm) url=https://notebooklm.google.com/;;
     claude) url=https://claude.ai/; args+=(-H 'Sec-Fetch-Dest: document' -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Site: none' -H 'Sec-Fetch-User: ?1' -H 'Upgrade-Insecure-Requests: 1');;
@@ -2035,7 +2058,22 @@ geo_ai_probe() {
   geo_ai_classify "$kind" "$status" "$final" "$body"
 }
 lookup_ai_chatgpt_web() { geo_ai_probe "$1" chatgpt_web; }
-lookup_ai_chatgpt_app() { geo_ai_probe "$1" chatgpt_app; }
+lookup_ai_chatgpt_app() {
+  local family="$1" primary backup
+  primary=$(geo_ai_probe "$family" chatgpt_app ios)
+  # Prefer iOS; this public app-status signal is not an authenticated app session.
+  # Try the other mobile endpoint only when iOS is inconclusive.
+  case "$primary" in
+    Yes|ISP|Region) printf '%s' "$primary"; return ;;
+  esac
+  backup=$(geo_ai_probe "$family" chatgpt_app android)
+  # Do not override a confirmed iOS denial with Android success.
+  if [[ "$primary" == Denied ]]; then printf '%s' "$primary"; return; fi
+  case "$backup" in
+    Yes|ISP|Region|Denied) printf '%s' "$backup";;
+    *) if [[ "$primary" != N/A && -n "$primary" ]]; then printf '%s' "$primary"; else printf '%s' "${backup:-N/A}"; fi;;
+  esac
+}
 lookup_ai_gemini_web() { geo_ai_probe "$1" gemini; }
 lookup_ai_notebooklm() { geo_ai_probe "$1" notebooklm; }
 lookup_ai_claude_web() { geo_ai_probe "$1" claude; }
@@ -2777,7 +2815,7 @@ print_combined() {
   while IFS= read -r v; do ((${#v}+1>cell_width)) && cell_width=$((${#v}+1)); done < <(jq -r '.[][] | .[1:][] | select(. != "Challenge" and . != "HTTP OK" and . != "Redirect" and . != "Limited" and . != "Denied" and . != "Region")' <<< "$model")
   dash_width=$((4+name_width+2+cell_width*${#labels[@]}))
   if ((dash_width<42)); then name_width=$((name_width+42-dash_width)); dash_width=42; fi
-  printf '%s  %s\n' "$(color '38;5;80' 'Midas IPRegion')" "$(color NULL 'v2.5.2')"
+  printf '%s  %s\n' "$(color '38;5;80' 'Midas IPRegion')" "$(color NULL 'v2.5.3')"
   local -a identity=()
   local location provider_width=24 ip_width=25
   [[ $SHOW_IP == true ]] && ip_width=39
