@@ -357,6 +357,25 @@ declare -A SERVICE_HEADERS=(
 )
 
 declare -A CUSTOM_SERVICES=(
+  [AI_CHATGPT_WEB]="ChatGPT (Web)"
+  [AI_CHATGPT_APP]="ChatGPT (App)"
+  [AI_OPENAI_API]="OpenAI API"
+  [AI_GEMINI_WEB]="Gemini (Web)"
+  [AI_GEMINI_API]="Gemini API"
+  [AI_NOTEBOOKLM]="NotebookLM"
+  [AI_CLAUDE_WEB]="Claude (Web)"
+  [AI_CLAUDE_API]="Claude API"
+  [AI_GROK_WEB]="Grok (Web)"
+  [AI_GROK_API]="Grok API"
+  [AI_DEEPSEEK_WEB]="DeepSeek (Web)"
+  [AI_DEEPSEEK_API]="DeepSeek API"
+  [AI_QWEN_API]="Qwen API"
+  [AI_KIMI_API]="Kimi API"
+  [AI_GLM_API]="GLM API"
+  [AI_MINIMAX_API]="MiniMax API"
+  [AI_MISTRAL_API]="Mistral API"
+  [AI_PERPLEXITY_WEB]="Perplexity (Web)"
+
   [GOOGLE]="Google"
   [GOOGLE_SEARCH_CAPTCHA]="Google Search Captcha"
   [YOUTUBE]="YouTube"
@@ -389,6 +408,25 @@ declare -A CUSTOM_SERVICES=(
 )
 
 CUSTOM_SERVICES_ORDER=(
+  "AI_CHATGPT_WEB"
+  "AI_CHATGPT_APP"
+  "AI_OPENAI_API"
+  "AI_GEMINI_WEB"
+  "AI_GEMINI_API"
+  "AI_NOTEBOOKLM"
+  "AI_CLAUDE_WEB"
+  "AI_CLAUDE_API"
+  "AI_GROK_WEB"
+  "AI_GROK_API"
+  "AI_DEEPSEEK_WEB"
+  "AI_DEEPSEEK_API"
+  "AI_QWEN_API"
+  "AI_KIMI_API"
+  "AI_GLM_API"
+  "AI_MINIMAX_API"
+  "AI_MISTRAL_API"
+  "AI_PERPLEXITY_WEB"
+
   "GOOGLE"
   "GOOGLE_SEARCH_CAPTCHA"
   "YOUTUBE"
@@ -410,6 +448,25 @@ CUSTOM_SERVICES_ORDER=(
 )
 
 declare -A CUSTOM_SERVICES_HANDLERS=(
+  [AI_CHATGPT_WEB]="lookup_ai_chatgpt_web"
+  [AI_CHATGPT_APP]="lookup_ai_chatgpt_app"
+  [AI_OPENAI_API]="lookup_ai_openai_api"
+  [AI_GEMINI_WEB]="lookup_ai_gemini_web"
+  [AI_GEMINI_API]="lookup_ai_gemini_api"
+  [AI_NOTEBOOKLM]="lookup_ai_notebooklm"
+  [AI_CLAUDE_WEB]="lookup_ai_claude_web"
+  [AI_CLAUDE_API]="lookup_ai_claude_api"
+  [AI_GROK_WEB]="lookup_ai_grok_web"
+  [AI_GROK_API]="lookup_ai_grok_api"
+  [AI_DEEPSEEK_WEB]="lookup_ai_deepseek_web"
+  [AI_DEEPSEEK_API]="lookup_ai_deepseek_api"
+  [AI_QWEN_API]="lookup_ai_qwen_api"
+  [AI_KIMI_API]="lookup_ai_kimi_api"
+  [AI_GLM_API]="lookup_ai_glm_api"
+  [AI_MINIMAX_API]="lookup_ai_minimax_api"
+  [AI_MISTRAL_API]="lookup_ai_mistral_api"
+  [AI_PERPLEXITY_WEB]="lookup_ai_perplexity_web"
+
   [GOOGLE]="lookup_google"  
   [GOOGLE_SEARCH_CAPTCHA]="lookup_google_search_captcha"
   [YOUTUBE]="lookup_youtube"
@@ -467,10 +524,9 @@ EXCLUDED_SERVICES=(
 )
 
 IDENTITY_SERVICES=(
-  "ident.me"
-  "ifconfig.me"
   "api64.ipify.org"
-  "ifconfig.me"
+  "ident.me"
+  "ifconfig.me/ip"
 )
 
 IPV6_OVER_IPV4_SERVICES=(
@@ -791,10 +847,6 @@ parse_arguments() {
         shift
         ;;
       -6 | --ipv6)
-        if ! check_ip_support 6; then
-          error_exit "IPv6 is not supported on this system"
-        fi
-
         IPV6_ONLY=true
         shift
         ;;
@@ -829,15 +881,14 @@ check_ip_support() {
 }
 
 IDENTITY_SERVICES=(
-  "ident.me"
-  "ifconfig.me"
   "api64.ipify.org"
-  "ifconfig.me"
+  "ident.me"
+  "ifconfig.me/ip"
 )
 
 get_external_ip() {
   local results=()
-  local ip
+  local ip first=""
   local counts
   declare -A counts
 
@@ -845,7 +896,8 @@ get_external_ip() {
     log "$LOG_INFO" "Checking external IPv4 addresses"
     for service in "${IDENTITY_SERVICES[@]}"; do
       ip="$(make_request GET "https://$service" --ip-version 4 2>/dev/null)"
-      if [[ -n "$ip" ]]; then
+      if [[ -n "$ip" && "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+        [[ -n "$first" ]] || first="$ip"
         counts[$ip]=$(( ${counts[$ip]:-0} + 1 ))
         log "$LOG_INFO" "[$service] IPv4: $ip"
       fi
@@ -862,21 +914,20 @@ get_external_ip() {
 
     # Fallback, если совпадений нет
     if [[ -z "$EXTERNAL_IPV4" ]]; then
-      for ip in "${!counts[@]}"; do
-        EXTERNAL_IPV4="$ip"
-        log "$LOG_INFO" "Fallback external IPv4: $EXTERNAL_IPV4"
-        break
-      done
+      EXTERNAL_IPV4="$first"
+      log "$LOG_INFO" "Fallback external IPv4: $EXTERNAL_IPV4"
     fi
   fi
 
   unset counts
   declare -A counts
+  first=""
   if [[ "$IPV6_ONLY" == true ]] || { [[ "$IPV6_SUPPORTED" -eq 0 ]] && [[ "$IPV4_ONLY" != true ]]; }; then
     log "$LOG_INFO" "Checking external IPv6 addresses"
     for service in "${IDENTITY_SERVICES[@]}"; do
       ip="$(make_request GET "https://$service" --ip-version 6 2>/dev/null)"
-      if [[ -n "$ip" ]]; then
+      if [[ -n "$ip" && "$ip" =~ ^[0-9a-fA-F:]+$ && "$ip" == *:* ]]; then
+        [[ -n "$first" ]] || first="$ip"
         counts[$ip]=$(( ${counts[$ip]:-0} + 1 ))
         log "$LOG_INFO" "[$service] IPv6: $ip"
       fi
@@ -892,11 +943,8 @@ get_external_ip() {
     done
 
     if [[ -z "$EXTERNAL_IPV6" ]]; then
-      for ip in "${!counts[@]}"; do
-        EXTERNAL_IPV6="$ip"
-        log "$LOG_INFO" "Fallback external IPv6: $EXTERNAL_IPV6"
-        break
-      done
+      EXTERNAL_IPV6="$first"
+      log "$LOG_INFO" "Fallback external IPv6: $EXTERNAL_IPV6"
     fi
   fi
 }
@@ -931,7 +979,7 @@ get_asn() {
 }
 
 get_iata_location() {
-  local iata_code="$1"
+  local iata_code="$1" family="${2:-4}"
   local url="https://www.air-port-codes.com/api/v1/single"
   local payload="iata=$iata_code"
   local apc_auth="96dc04b3fb"
@@ -942,7 +990,7 @@ get_iata_location() {
     --header "APC-Auth: $apc_auth" \
     --header "Referer: $referer" \
     --data "$payload" \
-    --ip-version 4)
+    --ip-version "$family")
 
   process_json "$response" ".airport.country.iso"
 }
@@ -1009,20 +1057,26 @@ spinner_stop() {
 
 # Keep network errors away from the interactive spinner.
 request_curl() {
+  local -a bind=(); local bypass="*"
+  [[ -z "$INTERFACE_NAME" ]] || bind+=(--interface "$INTERFACE_NAME")
+  if [[ -n "$PROXY_ADDR" ]]; then bind+=(--proxy "socks5h://$PROXY_ADDR"); bypass=""; fi
   if [[ "$VERBOSE" == true ]]; then
-    command curl --noproxy "" "$@" --show-error 2> >(while IFS= read -r line; do printf '%s\n' "$(mask_text "$line")" >&2; done)
+    command curl -q --noproxy "$bypass" "${bind[@]}" "$@" --show-error 2> >(while IFS= read -r line; do printf '%s\n' "$(mask_text "$line")" >&2; done)
   else
-    command curl --noproxy "" "$@" --no-show-error 2>/dev/null
+    command curl -q --noproxy "$bypass" "${bind[@]}" "$@" --no-show-error 2>/dev/null
   fi
 }
 
 timed_curl() {
   local duration="$1"
   shift
+  local -a bind=(); local bypass="*"
+  [[ -z "$INTERFACE_NAME" ]] || bind+=(--interface "$INTERFACE_NAME")
+  if [[ -n "$PROXY_ADDR" ]]; then bind+=(--proxy "socks5h://$PROXY_ADDR"); bypass=""; fi
   if [[ "$VERBOSE" == true ]]; then
-    timeout "$duration" curl --noproxy "" "$@" --show-error 2> >(while IFS= read -r line; do printf '%s\n' "$(mask_text "$line")" >&2; done)
+    timeout "$duration" curl -q --noproxy "$bypass" "${bind[@]}" "$@" --show-error 2> >(while IFS= read -r line; do printf '%s\n' "$(mask_text "$line")" >&2; done)
   else
-    timeout "$duration" curl --noproxy "" "$@" --no-show-error 2>/dev/null
+    timeout "$duration" curl -q --noproxy "$bypass" "${bind[@]}" "$@" --no-show-error 2>/dev/null
   fi
 }
 
@@ -1161,6 +1215,8 @@ probe_service() {
   fi
 
   if [[ "$ip_version" == "6" ]] && is_ipv6_over_ipv4_service "$service"; then
+    # This address-based API uses IPv4 transport. Never leak a bound IPv6 column onto IPv4.
+    if [[ -n "$INTERFACE_NAME" ]]; then printf "N/S"; return; fi
     ip_version="4"
   fi
 
@@ -1306,7 +1362,7 @@ process_service() {
 
     log "$LOG_INFO" "Checking $display_name via IPv4 (custom handler)"
 
-    ipv4_result=$("$handler_func" 4)
+    if [[ "$IPV6_ONLY" != true ]]; then ipv4_result=$("$handler_func" 4); else ipv4_result=""; fi
 
     if [[ "$IPV6_ONLY" == true ]] || { [[ "$IPV6_SUPPORTED" -eq 0 && -n "$EXTERNAL_IPV6" ]] && [[ "$IPV4_ONLY" != true ]]; }; then
       log "$LOG_INFO" "Checking $display_name via IPv6 (custom handler)"
@@ -1822,10 +1878,10 @@ lookup_2ip() {
 }
 
 get_country_code() {
-    local country="$1"
+    local country="$1" family="${2:-4}"
     local json
 
-    json=$(request_curl $SELECTED_DOH_URL --max-time 5 -s "https://restcountries.com/v3.1/all?fields=name,cca2")
+    json=$(request_curl $SELECTED_DOH_URL "-$family" --max-time 5 -s "https://restcountries.com/v3.1/all?fields=name,cca2")
     if [[ -z "$json" ]] || ! grep -q '"name"' <<<"$json"; then
         echo ""
         return
@@ -1878,7 +1934,7 @@ lookup_google() {
 
 	country=$(echo "$country" | xargs)  # убираем пробелы
 	if [[ -n "$country" ]]; then
-		result=$(get_country_code "$country")
+		result=$(get_country_code "$country" "$ip_version")
 	fi  
   fi
 
@@ -1895,6 +1951,108 @@ lookup_twitch() {
     --ip-version "$ip_version")
   process_json "$response" ".[0].data.requestInfo.countryCode"
 }
+
+# Unauthenticated HTTP probes: reachability is not account/model availability.
+ai_http_probe() {
+  local family="$1" url="$2" mode="$3" response status body
+  local -a args=(--silent --compressed --connect-timeout "$CURL_TIMEOUT" --max-time "$CURL_TIMEOUT" "-$family" -A "$USER_AGENT" -w '\n%{http_code}')
+  [[ -z "$PROXY_ADDR" ]] || args+=(--proxy "socks5h://$PROXY_ADDR")
+  [[ -z "$INTERFACE_NAME" ]] || args+=(--interface "$INTERFACE_NAME")
+  [[ $url != https://api.anthropic.com/* ]] || args+=(-H 'anthropic-version: 2023-06-01')
+  response=$(request_curl "${args[@]}" "$url" $SELECTED_DOH_URL) || { printf 'N/A'; return; }
+  status=${response##*$'\n'}; body=${response%$'\n'*}
+  if [[ $status == 403 || $status == 400 || $status == 451 ]] && grep -Eiq 'unsupported_country_region_territory|country_not_supported|region_not_supported|unsupported (country|region)|not available in your (country|region)' <<< "$body"; then
+    printf 'Region'; return
+  fi
+  case "$status" in
+    2??) printf 'HTTP OK';;
+    401) [[ $mode == api ]] && printf 'Auth' || printf 'N/A';;
+    3??) printf 'Redirect';;
+    403|451) printf 'Denied';;
+    429) printf 'Limited';;
+    *) printf 'N/A';;
+  esac
+}
+# MIT License
+# 
+# Copyright (c) 2026 Remnawave
+# 
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+# 
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+# 
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# Adapted from GeoCheck internal/access/checks.go (MIT).
+geo_ai_classify() {
+  local kind="$1" status="$2" final="$3" body="$4" lower region host path
+  lower=${body,,}
+  if [[ $status =~ ^(403|429|503)$ && $lower =~ (cf_chl_opt|_cf_chl|just\ a\ moment|cf-browser-verification|enable\ javascript\ and\ cookies\ to\ continue) ]]; then printf Challenge; return; fi
+  case "$kind" in
+    chatgpt_web)
+      if [[ $lower == *unsupported_country* ]]; then printf Region; elif [[ $status == 2?? ]]; then printf Yes; else printf N/A; fi;;
+    chatgpt_app)
+      if [[ $lower == *'disallowed isp'* ]]; then printf ISP; elif [[ $lower == *'been blocked'* ]]; then printf Denied; elif [[ $status == 2?? ]]; then printf Yes; else printf N/A; fi;;
+    claude)
+      if [[ $lower == *'app unavailable in region'* || $lower == *'/app-unavailable-in-region'* || $lower == *"unfortunately, claude isn't available here."* || $lower == *'unfortunately, claude isn&apos;t available here.'* || $lower == *'unfortunately, claude isn&#39;t available here.'* ]]; then printf Region; elif [[ $status == 2?? || $status == 3?? ]]; then printf Yes; else printf N/A; fi;;
+    gemini)
+      local re=',[0-9]+,[0-9]+,200,"([A-Z]{3})"'
+      if [[ $status != 2?? && $status != 3?? ]] || [[ ! $body =~ $re ]]; then printf N/A; return; fi
+      region=${BASH_REMATCH[1]}
+      case "$region" in RUS|BLR|CHN|PRK|IRN|CUB|SYR) printf Region;; *) printf Yes;; esac;;
+    notebooklm)
+      if [[ $final == *location=unsupported* ]]; then printf Region; return; fi
+      host=${final#https://}; host=${host%%/*}; host=${host%%\?*}; path=${final#https://$host}; path=${path%%\?*}
+      if [[ $final == https://* && ( $host == accounts.google.com || ( $host == *.google.com && $path == */login* ) ) ]]; then printf Yes; else printf N/A; fi;;
+  esac
+}
+geo_ai_probe() {
+  local family="$1" kind="$2" url response status final body
+  local -a args=(--silent --compressed --location --max-redirs 10 --proto-redir '=https' --connect-timeout "$CURL_TIMEOUT" --max-time "$CURL_TIMEOUT" "-$family" -A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36' -w '\n%{http_code}\n%{url_effective}')
+  case "$kind" in
+    chatgpt_web) url=https://api.openai.com/compliance/cookie_requirements;;
+    chatgpt_app) url=https://ios.chat.openai.com;;
+    gemini) url=https://gemini.google.com/app;;
+    notebooklm) url=https://notebooklm.google.com/;;
+    claude) url=https://claude.ai/; args+=(-H 'Sec-Fetch-Dest: document' -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Site: none' -H 'Sec-Fetch-User: ?1' -H 'Upgrade-Insecure-Requests: 1');;
+  esac
+  case "$kind" in gemini|notebooklm|claude) args+=(-H 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' -H 'Accept-Language: en-US,en;q=0.9');; esac
+  [[ -z "$PROXY_ADDR" ]] || args+=(--proxy "socks5h://$PROXY_ADDR")
+  [[ -z "$INTERFACE_NAME" ]] || args+=(--interface "$INTERFACE_NAME")
+  response=$(request_curl "${args[@]}" "$url" $SELECTED_DOH_URL) || { printf N/A; return; }
+  final=${response##*$'\n'}; response=${response%$'\n'*}; status=${response##*$'\n'}; body=${response%$'\n'*}
+  geo_ai_classify "$kind" "$status" "$final" "$body"
+}
+lookup_ai_chatgpt_web() { geo_ai_probe "$1" chatgpt_web; }
+lookup_ai_chatgpt_app() { geo_ai_probe "$1" chatgpt_app; }
+lookup_ai_gemini_web() { geo_ai_probe "$1" gemini; }
+lookup_ai_notebooklm() { geo_ai_probe "$1" notebooklm; }
+lookup_ai_claude_web() { geo_ai_probe "$1" claude; }
+
+lookup_ai_openai_api() { ai_http_probe "$1" "https://api.openai.com/v1/models" api; }
+lookup_ai_gemini_api() { ai_http_probe "$1" "https://generativelanguage.googleapis.com/v1beta/models" api; }
+lookup_ai_claude_api() { ai_http_probe "$1" "https://api.anthropic.com/v1/models" api; }
+lookup_ai_grok_web() { ai_http_probe "$1" "https://grok.com/" web; }
+lookup_ai_grok_api() { ai_http_probe "$1" "https://api.x.ai/v1/models" api; }
+lookup_ai_deepseek_web() { ai_http_probe "$1" "https://chat.deepseek.com/" web; }
+lookup_ai_deepseek_api() { ai_http_probe "$1" "https://api.deepseek.com/models" api; }
+lookup_ai_qwen_api() { ai_http_probe "$1" "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models" api; }
+lookup_ai_kimi_api() { ai_http_probe "$1" "https://api.moonshot.ai/v1/models" api; }
+lookup_ai_glm_api() { ai_http_probe "$1" "https://api.z.ai/api/paas/v4/models" api; }
+lookup_ai_minimax_api() { ai_http_probe "$1" "https://api.minimax.io/v1/models" api; }
+lookup_ai_mistral_api() { ai_http_probe "$1" "https://api.mistral.ai/v1/models" api; }
+lookup_ai_perplexity_web() { ai_http_probe "$1" "https://www.perplexity.ai/" web; }
 
 lookup_chatgpt() {
   local ip_version="$1"
@@ -2342,7 +2500,7 @@ lookup_youtube_cdn() {
     return
   fi
 
-  location=$(get_iata_location "$iata")
+  location=$(get_iata_location "$iata" "$ip_version")
   echo "$location"
 }
 
@@ -2501,28 +2659,51 @@ public_ipv4() {
      !(a == 203 && b == 0 && c == 113) ))
 }
 
+is_tunnel_iface() {
+    case "${1,,}" in
+        warp|warp-*|cloudflarewarp|wgcf|vps-psiphon|psiphon*|wg[0-9]*|tun[0-9]*|tap[0-9]*|tailscale*|docker*|br-*|veth*|lo) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+native_interfaces() {
+    local family="$1" iface
+    while IFS= read -r iface; do
+        [[ -n "$iface" ]] && ! is_tunnel_iface "$iface" && printf '%s\n' "$iface"
+    done < <(ip -o "-$family" route show table main default 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="dev" && !seen[$(i+1)]++) print $(i+1)}')
+    return 0
+}
+iface_addresses() {
+    ip -o "-$1" addr show dev "$2" scope global 2>/dev/null |
+        awk '$0 !~ / tentative | dadfailed | deprecated / {split($4,a,"/"); if(!seen[a[1]]++) print a[1]}'
+}
+find_tunnel_iface() {
+    local kind="$1" iface
+    while IFS= read -r iface; do
+        case "$kind:${iface,,}" in
+            psiphon:vps-psiphon|psiphon:psiphon*|warp:warp|warp:warp-*|warp:cloudflarewarp|warp:wgcf)
+                printf '%s\n' "$iface"; return 0 ;;
+        esac
+    done < <(ip -o link show 2>/dev/null | awk -F ': ' '{print $2}' | cut -d@ -f1)
+    return 1
+}
+
 collect_column() (
-  local label="$1" addr="$2" family="$3"
+  local label="$1" addr="$2" family="$3" mode="${4:-bind}"
   JSON_OUTPUT=true
   unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
   ARR_PRIMARY=(); ARR_CUSTOM=(); ARR_CDN=()
-  EXTERNAL_IPV4=""; EXTERNAL_IPV6=""
+  EXTERNAL_IPV4=""; EXTERNAL_IPV6=""; PROXY_ADDR=""
   INTERFACE_NAME="$addr"
-  if [[ $label == WARP || $label == Psiphon ]]; then
-    SELECTED_DOH_URL=""
-  fi
-  if [[ $label == Psiphon ]]; then
-    INTERFACE_NAME=""
-    PROXY_ADDR="$addr"
-    SELECTED_DOH_URL=""
-  fi
+  # System DNS is used for bound columns; no IPv4 DoH hop on an IPv6-only path.
+  SELECTED_DOH_URL=""
+  if [[ "$mode" == proxy ]]; then INTERFACE_NAME=""; PROXY_ADDR="$addr"; fi
   IPV4_ONLY=false; IPV6_ONLY=false
-  if [[ $family == 4 ]]; then IPV4_ONLY=true; else IPV6_ONLY=true; fi
-  check_ip_support 4; IPV4_SUPPORTED=$?
-  check_ip_support 6; IPV6_SUPPORTED=$?
-  get_external_ip
+  IPV4_SUPPORTED=1; IPV6_SUPPORTED=1
+  if [[ $family == 4 ]]; then IPV4_ONLY=true; IPV4_SUPPORTED=0; else IPV6_ONLY=true; IPV6_SUPPORTED=0; fi
+  # Empty binding means the native family is unavailable. Do not query via default route.
+  if [[ -n "$addr" ]]; then get_external_ip; fi
   if [[ -n ${SPINNER_IP_FILE:-} ]]; then
-    printf "%s" "${EXTERNAL_IPV4:-$EXTERNAL_IPV6}" > "$SPINNER_IP_FILE"
+    printf "%s" "$(mask_text "${EXTERNAL_IPV4:-$EXTERNAL_IPV6}")" > "$SPINNER_IP_FILE"
   fi
   if [[ -n "$EXTERNAL_IPV4$EXTERNAL_IPV6" ]]; then
     get_asn
@@ -2535,134 +2716,174 @@ collect_column() (
   jq -c --arg label "$label" --arg source "$addr" --arg asn "${asn:-}" --arg org "${asn_name:-}" '. + {label:$label,source:$source,asn:$asn,organization:$org}' <<< "$RESULT_JSON"
 )
 
-print_combined_legend() {
-  local data="$1" summary row label code n total pct width=29 country cell i
-  local -a codes labels rows widths
-  summary=$(jq -c '[.[] | .label as $label | [.results | (.primary[]?, .custom[]?, .gaming[]?) | select(.service != "Ubisoft") | (.ipv4 // .ipv6 // "") | select(type=="string" and test("^[A-Z]{2}$") and . != "EU")] as $a | {label:$label,total:($a|length),counts:($a|group_by(.)|map({code:.[0],n:length}))}]' <<< "$data") || return 1
-  mapfile -t codes < <(jq -r '[.[].counts[]] | group_by(.code) | map({code:.[0].code,n:(map(.n)|add)}) | sort_by(-.n,.code) | .[].code' <<< "$summary")
-  mapfile -t labels < <(jq -r '.[].label' <<< "$summary")
-  mapfile -t rows < <(jq -c '.[]' <<< "$summary")
-  for code in "${codes[@]}"; do
-    country="$code ${COUNTRY_NAMES[$code]:-Unknown}"
-    (( ${#country}+2 > width )) && width=$((${#country}+2))
+# Dashboard rendering: no network requests or additional dependencies.
+dashboard_repeat() { local s; printf -v s '%*s' "$2" ''; printf '%s' "${s// /$1}"; }
+dashboard_cell() {
+  local v="$1" w="$2" c="$3" pad
+  # All data cells use ASCII except the explicitly one-cell status glyphs.
+  case "$v" in '—'|'✓'|'×') pad=$((w-1));; *) pad=$((w-${#v}));; esac
+  ((pad<0)) && pad=0
+  color "$c" "$v"; printf '%*s' "$pad" ''
+}
+dashboard_panel() {
+  local title="$1" width="$2"; shift 2
+  local line plain pad
+  printf '%s%s%s%s\n' "$(color '38;5;103' '╭─ ')" "$(color '1;38;5;80' "$title")" "$(color '38;5;103' " $(dashboard_repeat '─' "$((width-${#title}-5))")")" "$(color '38;5;103' '╮')"
+  for line in "$@"; do
+    plain=$(sed -E $'s/\033\\[[0-9;]*m//g' <<< "$line")
+    pad=$((width-4-${#plain})); ((pad<0)) && pad=0
+    printf '%s %s%*s %s\n' "$(color '38;5;103' '│')" "$line" "$pad" '' "$(color '38;5;103' '│')"
   done
-  printf '\n%s\n' "$(color HEADER 'Legend')"
-  printf '%s' "$(color TABLE_HEADER "$(printf '%-*s' "$width" Country)")"
-  for label in "${labels[@]}"; do
-    i=$((${#label}<6?7:${#label}+2))
-    widths+=("$i")
-    printf '%s  ' "$(color TABLE_HEADER "$(printf '%-*s' "$i" "$label")")"
-  done
-  printf '\n'
-  for code in "${codes[@]}"; do
-    country="$code ${COUNTRY_NAMES[$code]:-Unknown}"
-    printf '%s' "$(color SERVICE "$(printf '%-*s' "$width" "$country")")"
-    for i in "${!rows[@]}"; do
-      row=${rows[i]}
-      total=$(jq -r '.total' <<< "$row")
-      n=$(jq -r --arg c "$code" '[.counts[] | select(.code==$c) | .n][0] // 0' <<< "$row")
-      if (( total > 0 && n > 0 )); then
-        pct=$(((n*100+total/2)/total))
-        printf '%s  ' "$(color TABLE_VALUE "$(printf '%-*s' "${widths[i]}" "$pct%")")"
-      else
-        # Pad the em dash by its terminal width (one cell), not UTF-8 bytes.
-        if (( total == 0 )); then
-          cell='N/A'
-          printf '%s  ' "$(color NULL "$(printf '%-*s' "${widths[i]}" "$cell")")"
-        else
-          printf '%s%*s  ' "$(color NULL '—')" "$((widths[i]-1))" ''
-        fi
-      fi
-    done
-    printf '\n'
+  color '38;5;103' "╰$(dashboard_repeat '─' "$((width-2))")╯"; printf '\n'
+}
+dashboard_pair() {
+  local -a a b; local i n x y blank
+  if [[ -z $1 || -z $2 ]]; then printf '%s\n' "${1:-$2}"; return; fi
+  if (( dash_cols < dash_width*2+2 )); then printf '%s\n%s\n' "$1" "$2"; return; fi
+  mapfile -t a <<< "$1"; mapfile -t b <<< "$2"
+  blank="$(color '38;5;103' '│')$(printf '%*s' "$((dash_width-2))" '')$(color '38;5;103' '│')"
+  n=${#a[@]}; ((${#b[@]}>n)) && n=${#b[@]}
+  for ((i=0;i<n;i++)); do
+    if ((i<${#a[@]}-1)); then x=${a[i]}; elif ((i==n-1)); then x=${a[${#a[@]}-1]}; else x=$blank; fi
+    if ((i<${#b[@]}-1)); then y=${b[i]}; elif ((i==n-1)); then y=${b[${#b[@]}-1]}; else y=$blank; fi
+    printf '%s  %s\n' "$x" "$y"
   done
 }
-
+dashboard_center() {
+  local v="$1" w="$2" c="$3" l r
+  l=$(((w-${#v})/2)); r=$((w-${#v}-l))
+  ((l<0)) && l=0; ((r<0)) && r=0
+  printf '%*s' "$l" ''; color "$c" "$v"; printf '%*s' "$r" ''
+}
 print_combined() {
-  local data="$1" group title line i val service padded first=1
-  local -a labels values groups
+  local data="$1" dash_cols dash_width name_width=24 cell_width=7 i j v c s group title row line label ip org asn
+  local -A panels=()
+  local -a labels rows titles=("Popular Services" "AI Services" "Availability" "Game Services" "GeoIP Services" "CDN / Nodes" "Legend")
+  local -a keys=(popular ai availability gaming primary cdn legend)
+  local summary model header='' start=${DASH_START:-0}
+  # Use a UTF-8 locale for character-width calculations even under LC_ALL=C.
+  local LC_ALL=C.UTF-8
+  dash_cols=$(tput cols 2>/dev/null) || dash_cols=${COLUMNS:-80}
+  [[ $dash_cols =~ ^[0-9]+$ ]] || dash_cols=80
   mapfile -t labels < <(jq -r '.[].label' <<< "$data")
-  local label ip masked block_width used=0 cols=0
-  if [[ -t 1 ]]; then
-    cols=$(tput cols 2>/dev/null) || cols=80
-    [[ $cols =~ ^[0-9]+$ ]] || cols=80
-  fi
-  while IFS=$'\t' read -r label ip; do
-    masked=$(mask_text "$ip")
-    block_width=$((${#label}+2+${#masked}))
-    if (( used > 0 )); then
-      if (( cols > 0 && used+3+block_width > cols )); then
-        printf '\n'
-        used=0
-      else
-        printf ' %s ' "$(color NULL '│')"
-        used=$((used+3))
-      fi
-    fi
-    printf '%s %s' "$(color HEADER "$label:")" "$(bold "$masked")"
-    used=$((used+block_width))
-  done < <(jq -r '.[] | [.label, (.ipv4 // .ipv6 // "N/A")] | @tsv' <<< "$data")
-  printf '\n'
-  case "$GROUPS_TO_SHOW" in custom|gaming) groups=("$GROUPS_TO_SHOW");; primary|cdn) groups=("$GROUPS_TO_SHOW");; *) groups=(custom gaming primary);; esac
-  for group in "${groups[@]}"; do
-    case $group in custom) title='Popular Services';; gaming) title='Game Services';; primary) title='GeoIP Services';; cdn) title='CDN services';; esac
-    if (( first )); then
-      printf '\n'
-      printf '%s' "$(color TABLE_HEADER "$(printf '%-29s' Service)")"
-      for label in "${labels[@]}"; do printf '%s  ' "$(color TABLE_HEADER "$(printf '%-*s' "$((${#label}<6?7:${#label}+2))" "$label")")"; done
-      printf '\n'
-      first=0
-    fi
-    printf '\n%s\n' "$(color HEADER "$title")"
-    while IFS= read -r line; do
-      service=$(jq -r '.[0]' <<< "$line")
-      printf '%s' "$(color SERVICE "$(printf '%-29s' "$service")")"
-      for ((i=1;i<=${#labels[@]};i++)); do
-        val=$(jq -r --argjson i "$i" '.[$i]' <<< "$line")
-        padded=$(printf '%-*s' "$((${#labels[i-1]}<6?7:${#labels[i-1]}+2))" "$val")
-        if [[ $val == "N/S" ]]; then
-          printf '%s  ' "$(color NULL "$padded")"
-        elif [[ $val == No && $service != "Google Search Captcha" ]]; then
-          printf '%s  ' "$(color ERROR "$padded")"
-        else
-          printf '%s  ' "$(format_value "$padded" "$(printf '%-*s' "$((${#labels[i-1]}<6?7:${#labels[i-1]}+2))" 'N/A')")"
-        fi
+  summary=$(jq -c '[.[] | [.results | (.primary[]?, .custom[]?, .gaming[]?) | select(.service != "Ubisoft") | (.ipv4 // .ipv6 // "") | select(test("^[A-Z]{2}$") and . != "EU")] | group_by(.) | map({code:.[0],n:length}) | sort_by(-.n,.code)]' <<< "$data")
+  model=$(jq -c --argjson summary "$summary" '
+    def ai: . as $s | (["ChatGPT (Web)", "ChatGPT (App)", "OpenAI API", "Gemini (Web)", "Gemini API", "NotebookLM", "Claude (Web)", "Claude API", "Grok (Web)", "Grok API", "DeepSeek (Web)", "DeepSeek API", "Qwen API", "Kimi API", "GLM API", "MiniMax API", "Mistral API", "Perplexity (Web)"] | index($s)) != null;
+    def avail: . == "Google Search Captcha" or . == "YouTube Premium" or . == "YouTube Music" or . == "Spotify Signup" or . == "Reddit (Guest Access)";
+    . as $cols | def rows($g): ([.[] | .results[$g][]?.service] | reduce .[] as $x ([]; if index($x) == null then .+[$x] else . end)) | map(. as $s | [$s, ($cols[] | ([.results[$g][]? | select(.service==$s) | (.ipv4 // .ipv6 // "N/A")][0] // "N/A") | if .=="" or .=="null" then "N/A" else . end)]);
+    {popular:(rows("custom")|map(select(.[0]|(avail or ai)|not))),ai:(rows("custom")|map(select(.[0]|ai))),availability:(rows("custom")|map(select(.[0]|avail))),gaming:rows("gaming"),primary:rows("primary"),cdn:rows("cdn"),legend:([$summary[][] | .code]|unique|map(. as $cc | [$cc, ($summary[] | (map(.n)|add // 0) as $total | (map(select(.code==$cc).n)|add // 0) as $n | if $total==0 then "N/A" elif $n==0 then "—" else ((100*$n/$total|round|tostring)+"%") end)]))}' <<< "$data") || return 1
+  # Preserve full service names and all returned values, expanding cells when needed.
+  while IFS= read -r v; do ((${#v}>name_width)) && name_width=${#v}; done < <(jq -r '.[][] | .[0]' <<< "$model")
+  while IFS= read -r v; do ((${#v}+1>cell_width)) && cell_width=$((${#v}+1)); done < <(jq -r '.[][] | .[1:][] | select(. != "Challenge" and . != "HTTP OK" and . != "Redirect" and . != "Limited" and . != "Denied" and . != "Region")' <<< "$model")
+  dash_width=$((4+name_width+2+cell_width*${#labels[@]}))
+  if ((dash_width<42)); then name_width=$((name_width+42-dash_width)); dash_width=42; fi
+  printf '%s  %s\n' "$(color '38;5;80' 'Midas IPRegion')" "$(color NULL 'v2.5')"
+  local -a identity=()
+  local location provider_width=24 ip_width=25
+  [[ $SHOW_IP == true ]] && ip_width=39
+  while IFS= read -r org; do ((${#org}>provider_width)) && provider_width=${#org}; done < <(jq -r '.[].organization // ""' <<< "$data")
+  identity+=("$(dashboard_cell Conn 12 NULL)$(dashboard_cell IP "$ip_width" NULL)$(dashboard_cell ASN 12 NULL)$(dashboard_cell Provider "$((provider_width+2))" NULL)$(color NULL Location)")
+  while IFS= read -r row; do
+    label=$(jq -r '.label' <<< "$row"); ip=$(jq -r '.ipv4 // .ipv6 // "N/A"' <<< "$row"); org=$(jq -r '.organization // ""' <<< "$row"); asn=$(jq -r '.asn // ""' <<< "$row")
+    [[ $asn == null ]] && asn=''; [[ $org == null ]] && org=''
+    location=$(jq -r '.results.primary[]? | select(.service=="cloudflare.com") | (.ipv4 // .ipv6 // empty)' <<< "$row")
+    [[ $location =~ ^[A-Z]{2}$ ]] || location=N/A
+    identity+=("$(dashboard_cell "$label" 12 97)$(dashboard_cell "$(mask_text "$ip")" "$ip_width" 97)$(dashboard_cell "${asn:+AS${asn#AS}}" 12 97)$(dashboard_cell "${org:-N/A}" "$((provider_width+2))" 97)$(color 97 "$location")")
+  done < <(jq -c '.[]' <<< "$data")
+  local top_width=$dash_width plain
+  ((dash_cols>=dash_width*2+2)) && top_width=$((dash_width*2+2))
+  for line in "${identity[@]}"; do plain=$(sed -E $'s/\033\\[[0-9;]*m//g' <<< "$line"); ((${#plain}+4>top_width)) && top_width=$((${#plain}+4)); done
+  dashboard_panel Connections "$top_width" "${identity[@]}"; printf '\n'
+  for ((j=0;j<${#keys[@]};j++)); do
+    group=${keys[j]}; title=${titles[j]}
+    [[ $group == legend && $GROUPS_TO_SHOW != all ]] && continue
+    [[ $(jq -r --arg g "$group" '.[$g]|length' <<< "$model") == 0 ]] && continue
+    rows=(); header=$(dashboard_cell "$([[ $group == legend ]] && echo CC || echo Service)" "$((name_width+2))" NULL)
+    for label in "${labels[@]}"; do
+      case "$label" in "Psiphon v4") label=PSI4;; "Psiphon v6") label=PSI6;; "WARP v4") label=WARP4;; "WARP v6") label=WARP6;; IPv4) label=v4;; 'IPv4 #'*) label="v4#${label##*#}";; IPv6) label=v6;; Psiphon) label=PSI;; esac
+      header+=$(dashboard_center "$label" "$cell_width" NULL)
+    done
+    rows+=("$header")
+    while IFS= read -r row; do
+      s=$(jq -r '.[0]' <<< "$row"); line=$(dashboard_cell "$s" "$((name_width+2))" 97)
+      for i in "${!labels[@]}"; do
+        v=$(jq -r --argjson i "$((i+1))" '.[$i]' <<< "$row"); c=TABLE_VALUE
+        case "$v" in Auth|"HTTP OK") c='38;5;114';; Region|Denied|ISP) c='38;5;204';; Redirect|Limited|Challenge) c='38;5;221';; N/A|N/S|—) c=NULL;; Yes) v=✓; c='38;5;114'; [[ $s == 'Google Search Captcha' ]] && c=ERROR;; No) v=×; c='38;5;204'; [[ $s == 'Google Search Captcha' ]] && { v=✓; c='38;5;114'; };; *%) c='38;5;221'; [[ ${v%\%} -ge 50 ]] && c='38;5;114';; [A-Z][A-Z]) c='38;5;221'; [[ $v == "$(jq -r --argjson i "$i" '.[$i][0].code // ""' <<< "$summary")" ]] && c='38;5;114';; esac
+        # Captcha Yes means a captcha was detected, not availability.
+        [[ $s == 'Google Search Captcha' && $v == ✓ && $c == ERROR ]] && v=×
+        case "$v" in "HTTP OK") v=HTTP;; Challenge) v=CF;; Redirect) v=Redir;; Limited) v=Limit;; Denied) v=Block;; Region) v=Geo;; esac
+        line+=$(dashboard_center "$v" "$cell_width" "$c")
       done
-      printf '\n'
-    done < <(jq -c --arg g "$group" '. as $cols | ([.[] | .results[$g][]?.service] | reduce .[] as $s ([]; if index($s) then . else .+[$s] end))[] as $s | [$s, ($cols[] | ([.results[$g][]? | select(.service==$s) | (.ipv4 // .ipv6 // "N/A")][0] // "N/A") | if .=="null" or .=="" then "N/A" else . end)]' <<< "$data")
+      rows+=("$line")
+    done < <(jq -c --arg g "$group" '.[$g][]' <<< "$model")
+    panels[$group]=$(dashboard_panel "$title" "$dash_width" "${rows[@]}")
   done
+  local statuses
+  statuses=$(dashboard_panel 'Status Codes' "$dash_width" \
+    "$(dashboard_cell '✓' 7 '38;5;114')Yes / no captcha" \
+    "$(dashboard_cell '×' 7 '38;5;204')No / captcha" \
+    "$(dashboard_cell Auth 7 '38;5;114')Authentication required" \
+    "$(dashboard_cell HTTP 7 '38;5;114')HTTP response only" \
+    "$(dashboard_cell Geo 7 '38;5;204')Region denied" \
+    "$(dashboard_cell Block 7 '38;5;204')HTTP access denied" \
+    "$(dashboard_cell ISP 7 '38;5;204')Disallowed ISP" \
+    "$(dashboard_cell CF 7 '38;5;221')Cloudflare challenge" \
+    "$(dashboard_cell Redir 7 '38;5;221')Redirect / inconclusive" \
+    "$(dashboard_cell Limit 7 '38;5;221')Rate limited" \
+    "$(dashboard_cell N/S 7 NULL)No IPv6 DNS" \
+    "$(dashboard_cell N/A 7 NULL)Unknown" \
+    "$(dashboard_cell '—' 7 NULL)No country matches")
   if [[ $GROUPS_TO_SHOW == all ]]; then
-    print_combined_legend "$data"
+    dashboard_pair "${panels[popular]:-}${panels[popular]:+$'\n'}${panels[availability]:-}" "${panels[ai]:-}"
+    dashboard_pair "${panels[gaming]:-}${panels[gaming]:+$'\n'}${panels[cdn]:-}" "${panels[primary]:-}"
+    dashboard_pair "${panels[legend]:-}" "$statuses"
+  else
+    for group in "${keys[@]}"; do [[ -z ${panels[$group]:-} ]] || printf '%s\n' "${panels[$group]}"; done
+    printf '%s\n' "$statuses"
   fi
+  dashboard_panel Summary "$top_width" "$(color NULL "Duration: $((SECONDS-start))s  |  Checked: $(date '+%d.%m.%Y %H:%M:%S')")"
 }
 
 collect_with_progress() (
-  local label="$1" addr="$2" family="$3"
+  local label="$1" addr="$2" family="$3" mode="${4:-bind}"
   if [[ -n ${SPINNER_LABEL_FILE:-} ]]; then
     printf '%s' 'Detecting external IP' > "$SPINNER_SERVICE_FILE"
     : > "$SPINNER_IP_FILE"
     printf '%s' "$label" > "$SPINNER_LABEL_FILE"
     if [[ $label == IPv4* ]]; then
-      printf '%s' "$addr" > "$SPINNER_IP_FILE"
+      printf '%s' "$(mask_text "$addr")" > "$SPINNER_IP_FILE"
     fi
   fi
-  collect_column "$label" "$addr" "$family"
+  collect_column "$label" "$addr" "$family" "$mode"
 )
 
 entrypoint() {
+  DASH_START=$SECONDS
   local arg addr label result data n=0
   local -a addresses=() outputs=()
+  local -A seen_addresses=()
   for arg in "$@"; do
-    case "$arg" in --source|--single|-i|--interface|-p|--proxy|-6|--ipv6|-h|--help) main "$@"; return $?;; esac
+    case "$arg" in --source|--single|-i|--interface|-p|--proxy|-h|--help) main "$@"; return $?;; esac
   done
   parse_arguments "$@"
   clear_interactive_screen
   install_dependencies
-  check_doh
-  while read -r addr; do
-    public_ipv4 "$addr" && addresses+=("$addr")
-  done < <(ip -o -4 addr show scope global 2>/dev/null | awk '{split($4,a,"/"); if (!seen[a[1]]++) print a[1]}')
-  ((${#addresses[@]})) || addresses=("")
+  local iface family name proxy_addr native6
+  # Public secondary IPv4s from the actual native uplink(s), never a tunnel.
+  if [[ "$IPV6_ONLY" != true ]]; then
+    while IFS= read -r iface; do
+      while IFS= read -r addr; do
+        if public_ipv4 "$addr" && [[ -z ${seen_addresses[$addr]:-} ]]; then
+          addresses+=("$addr"); seen_addresses[$addr]=1
+        fi
+      done < <(iface_addresses 4 "$iface")
+    done < <(native_interfaces 4)
+    if (( ${#addresses[@]} == 0 )); then
+      iface=$(native_interfaces 4 | head -n1)
+      if [[ -n "$iface" ]]; then addr=$(iface_addresses 4 "$iface" | head -n1); else addr=""; fi
+      addresses+=("$addr")
+    fi
+  fi
   if [[ $JSON_OUTPUT != true && $VERBOSE != true && -t 2 && -n ${TERM:-} && ${TERM:-} != dumb ]]; then
     SPINNER_LABEL_FILE="${SPINNER_SERVICE_FILE}.label"
     SPINNER_IP_FILE="${SPINNER_SERVICE_FILE}.ip"
@@ -2679,29 +2900,41 @@ entrypoint() {
     result=$(collect_with_progress "$label" "$addr" 4) || return 1
     outputs+=("$result")
   done
-  if [[ $IPV4_ONLY != true ]] && check_ip_support 6; then
-    result=$(collect_with_progress IPv6 '' 6) || return 1
-    if [[ $(jq -r '.ipv6 // empty' <<< "$result") != '' ]]; then outputs+=("$result"); fi
-  fi
-  if ip link show dev warp >/dev/null 2>&1; then
-    result=$(collect_with_progress WARP warp 4) || return 1
+  if [[ "$IPV4_ONLY" != true ]]; then
+    native6=""
+    while IFS= read -r iface; do
+      native6=$(iface_addresses 6 "$iface" | awk 'tolower($0) ~ /^[23][0-9a-f]*:/ {print; exit}')
+      [[ -n "$native6" ]] && break
+    done < <({ native_interfaces 6; native_interfaces 4; } | awk '!seen[$0]++')
+    result=$(collect_with_progress IPv6 "$native6" 6) || return 1
     outputs+=("$result")
   fi
-  local proxy_addr
-  proxy_addr=$(ss -H -lntp 2>/dev/null | awk '/"psiphon"/ && $4 ~ /:1080$/ {print $4; exit}')
-  # Docker may expose the SOCKS listener without the psiphon process name.
-  if [[ -z "$proxy_addr" ]] && command -v docker >/dev/null 2>&1 &&
-     [[ $(docker inspect -f '{{.State.Running}}' vps-psiphon 2>/dev/null) == true ]]; then
-    if curl -4 -fsS --noproxy '' --proxy socks5h://172.17.0.1:1080 \
-        --connect-timeout 5 --max-time 12 https://api.ipify.org >/dev/null 2>&1; then
-      proxy_addr=172.17.0.1:1080
+  for name in WARP Psiphon; do
+    iface=$(find_tunnel_iface "${name,,}") || iface=""
+    if [[ -n "$iface" ]]; then
+      for family in 4 6; do
+        [[ "$family" != 4 || "$IPV6_ONLY" != true ]] || continue
+        [[ "$family" != 6 || "$IPV4_ONLY" != true ]] || continue
+        addr=$(iface_addresses "$family" "$iface" | head -n1)
+        [[ -n "$addr" ]] || continue
+        [[ "$name" != WARP ]] || addr="$iface"
+        result=$(collect_with_progress "$name v$family" "$addr" "$family") || return 1
+        outputs+=("$result")
+      done
+    elif [[ "$name" == Psiphon && "$IPV6_ONLY" != true ]]; then
+      # Legacy SOCKS5, only when no packet tunnel exists.
+      proxy_addr=$(ss -H -lntp 2>/dev/null | awk '/"psiphon"/ && $4 ~ /:1080$/ {print $4; exit}')
+      [[ "$proxy_addr" != 0.0.0.0:1080 ]] || proxy_addr=127.0.0.1:1080
+      if [[ -z "$proxy_addr" ]] && command -v docker >/dev/null 2>&1 &&
+         [[ $(timeout 2s docker inspect -f '{{.State.Running}}' vps-psiphon 2>/dev/null) == true ]]; then
+        proxy_addr=172.17.0.1:1080
+      fi
+      if [[ -n "$proxy_addr" ]]; then
+        result=$(collect_with_progress "Psiphon v4" "$proxy_addr" 4 proxy) || return 1
+        outputs+=("$result")
+      fi
     fi
-  fi
-  if [[ -n "$proxy_addr" ]]; then
-    [[ $proxy_addr != 0.0.0.0:1080 ]] || proxy_addr=127.0.0.1:1080
-    result=$(collect_with_progress Psiphon "$proxy_addr" 4) || return 1
-    outputs+=("$result")
-  fi
+  done
   data=$(printf '%s\n' "${outputs[@]}" | jq -s '.') || return 1
   if [[ -n ${SPINNER_LABEL_FILE:-} ]]; then spinner_stop; fi
   if [[ $JSON_OUTPUT == true ]]; then jq '{sources:.}' <<< "$data" | mask_json; else clear_interactive_screen; print_combined "$data"; fi
