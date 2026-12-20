@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-SCRIPT_VERSION="2.5.15"
+SCRIPT_VERSION="2.6.0"
 
 DEPENDENCIES=("jq" "curl" "util-linux")
 USER_AGENT="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36"
@@ -356,6 +356,7 @@ declare -A SERVICE_HEADERS=(
   [IPREGISTRY]="Origin: https://ipregistry.co"
   [MAXMIND]="Referer: https://www.maxmind.com"
   [IPAPI_COM]="Origin: https://ip-api.com"
+  [IPAPI_CO]="Referer: https://ipapi.co/"
 )
 
 declare -A CUSTOM_SERVICES=(
@@ -386,6 +387,8 @@ declare -A CUSTOM_SERVICES=(
   [TWITCH]="Twitch"
   [CHATGPT]="ChatGPT"
   [NETFLIX]="Netflix"
+  [NETFLIX_LICENSED]="Netflix (Licensed)"
+  [NETFLIX_ORIGINALS]="Netflix (Originals)"
   [SPOTIFY]="Spotify"
   [SPOTIFY_SIGNUP]="Spotify Signup"
   [DEEZER]="Deezer"
@@ -403,6 +406,7 @@ declare -A CUSTOM_SERVICES=(
   [DISCORD]="Discord"
   [PLAYSTATION]="PlayStation"
   [TIKTOK]="Tiktok"
+  [TIKTOK_WEB]="TikTok (Web)"
   [YOUTUBE_CDN]="YouTube CDN"
   [OOKLA_SPEEDTEST]="Ookla Speedtest"
   [JETBRAINS]="JetBrains"
@@ -436,6 +440,8 @@ CUSTOM_SERVICES_ORDER=(
   "YOUTUBE_MUSIC"
   "CHATGPT"
   "NETFLIX"
+  "NETFLIX_LICENSED"
+  "NETFLIX_ORIGINALS"
   "SPOTIFY"
   "SPOTIFY_SIGNUP"
   "DEEZER"
@@ -444,6 +450,7 @@ CUSTOM_SERVICES_ORDER=(
   "AMAZON_PRIME"
   "APPLE"
   "TIKTOK"
+  "TIKTOK_WEB"
   "OOKLA_SPEEDTEST"
   "JETBRAINS"
   "BING"
@@ -477,6 +484,8 @@ declare -A CUSTOM_SERVICES_HANDLERS=(
   [TWITCH]="lookup_twitch"
   [CHATGPT]="lookup_chatgpt"
   [NETFLIX]="lookup_netflix"
+  [NETFLIX_LICENSED]="lookup_netflix_licensed"
+  [NETFLIX_ORIGINALS]="lookup_netflix_originals"
   [SPOTIFY]="lookup_spotify"
   [SPOTIFY_SIGNUP]="lookup_spotify_signup"
   [DEEZER]="lookup_deezer"
@@ -494,6 +503,7 @@ declare -A CUSTOM_SERVICES_HANDLERS=(
   [EPIC]="lookup_epic"
   [PLAYSTATION]="lookup_playstation"
   [TIKTOK]="lookup_tiktok"
+  [TIKTOK_WEB]="lookup_tiktok_web"
   [CLOUDFLARE_CDN]="lookup_cloudflare_cdn"
   [YOUTUBE_CDN]="lookup_youtube_cdn"
   [NETFLIX_CDN]="lookup_netflix_cdn"
@@ -503,11 +513,13 @@ declare -A CUSTOM_SERVICES_HANDLERS=(
 )
 
 declare -A CDN_SERVICES=(
+  [CLOUDFLARE_CDN]="Cloudflare CDN"
   [YOUTUBE_CDN]="YouTube CDN"
   [NETFLIX_CDN]="Netflix CDN"
 )
 
 CDN_SERVICES_ORDER=(
+  "CLOUDFLARE_CDN"
   "YOUTUBE_CDN"
   "NETFLIX_CDN"
 )
@@ -525,15 +537,8 @@ EXCLUDED_SERVICES=(
   # "IPAPI_CO"
 )
 
-IDENTITY_SERVICES=(
-  "api64.ipify.org"
-  "ident.me"
-  "ifconfig.me/ip"
-)
 
-IPV6_OVER_IPV4_SERVICES=(
-  "IPINFO_IO"
-)
+
 
 get_tmpdir() {
   if [[ -n "$TMPDIR" ]]; then
@@ -886,69 +891,117 @@ IDENTITY_SERVICES=(
   "api64.ipify.org"
   "ident.me"
   "ifconfig.me/ip"
+  "www.cloudflare.com/cdn-cgi/trace"
+  "icanhazip.com"
+)
+
+# Compare numeric addresses, including different IPv6 compression spellings.
+identity_ip_key() {
+  local family="$1" ip="$2" part left right key="" missing i
+  local -a parts=() lhs=() rhs=()
+  if [[ "$family" == 4 ]]; then
+    [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+    IFS=. read -ra parts <<<"$ip"
+    for part in "${parts[@]}"; do
+      ((10#$part <= 255)) || return 1
+      key+=".$((10#$part))"
+    done
+    key=${key#.}
+    public_ipv4 "$key" || return 1
+    printf '%s' "$key"
+    return
+  fi
+  ip=${ip,,}
+  [[ "$ip" =~ ^[0-9a-f:]+$ && "$ip" == *:* && "$ip" != *:::* ]] || return 1
+  if [[ "$ip" == *::* ]]; then
+    left=${ip%%::*}; right=${ip#*::}
+    [[ "$right" != *::* && "$left" != :* && "$right" != *: ]] || return 1
+    [[ -z "$left" ]] || IFS=: read -ra lhs <<<"$left"
+    [[ -z "$right" ]] || IFS=: read -ra rhs <<<"$right"
+    missing=$((8-${#lhs[@]}-${#rhs[@]}))
+    ((missing>0)) || return 1
+    parts=("${lhs[@]}")
+    for ((i=0;i<missing;i++)); do parts+=(0); done
+    parts+=("${rhs[@]}")
+  else
+    [[ "$ip" != :* && "$ip" != *: ]] || return 1
+    IFS=: read -ra parts <<<"$ip"
+  fi
+  ((${#parts[@]}==8)) || return 1
+  for part in "${parts[@]}"; do
+    [[ "$part" =~ ^[0-9a-f]{1,4}$ ]] || return 1
+    printf -v key '%s:%04x' "$key" "$((16#$part))"
+  done
+  key=${key#:}
+  [[ "$key" =~ ^[23] ]] || return 1
+  printf '%s' "$key"
+}
+
+identity_probe() {
+  local family="$1" service="$2" answer
+  if [[ "$service" == www.cloudflare.com/cdn-cgi/trace ]]; then
+    answer=$(cached_probe_get cloudflare "$family" "https://$service")
+    answer=$(sed -nE 's/^ip=([^[:space:]]+)\r?$/\1/p' <<<"$answer" | head -n1)
+  else
+    answer=$(make_request GET "https://$service" --ip-version "$family")
+  fi
+  answer=${answer//$'\r'/}
+  answer=$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' <<<"$answer")
+  # No response IP can be inferred from local interfaces.
+  identity_ip_key "$family" "$answer" >/dev/null || return 1
+  printf '%s' "$answer"
+}
+
+external_ip_family() (
+  local family="$1" dir i answer key best="" best_count=0
+  local -a pids=() order=()
+  local -A counts=() values=()
+  dir=$(mktemp -d) || return 1
+  trap 'rm -rf -- "$dir"' EXIT
+  for i in "${!IDENTITY_SERVICES[@]}"; do
+    identity_probe "$family" "${IDENTITY_SERVICES[i]}" > "$dir/$i" 2>/dev/null &
+    pids+=("$!")
+  done
+  for i in "${pids[@]}"; do wait "$i" || :; done
+  for i in "${!IDENTITY_SERVICES[@]}"; do
+    answer=$(<"$dir/$i")
+    key=$(identity_ip_key "$family" "$answer") || continue
+    if [[ -z ${counts[$key]:-} ]]; then order+=("$key"); values[$key]="$answer"; fi
+    counts[$key]=$((${counts[$key]:-0}+1))
+  done
+  for key in "${order[@]}"; do
+    if (( counts[$key] > best_count )); then best="$key"; best_count=${counts[$key]}; fi
+  done
+  [[ -n "$best" ]] || return 0
+  log "$LOG_INFO" "IPv$family identity: $best_count matching public-IP sources"
+  printf '%s' "${values[$best]}"
 )
 
 get_external_ip() {
-  local results=()
-  local ip first=""
-  local counts
-  declare -A counts
-
-  if [[ "$IPV4_ONLY" == true ]] || [[ "$IPV6_ONLY" != true ]]; then
-    log "$LOG_INFO" "Checking external IPv4 addresses"
-    for service in "${IDENTITY_SERVICES[@]}"; do
-      ip="$(make_request GET "https://$service" --ip-version 4 2>/dev/null)"
-      if [[ -n "$ip" && "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
-        [[ -n "$first" ]] || first="$ip"
-        counts[$ip]=$(( ${counts[$ip]:-0} + 1 ))
-        log "$LOG_INFO" "[$service] IPv4: $ip"
-      fi
-    done
-
-    EXTERNAL_IPV4=""
-    for ip in "${!counts[@]}"; do
-      if [[ ${counts[$ip]} -ge 2 ]]; then
-        EXTERNAL_IPV4="$ip"
-        log "$LOG_INFO" "Confirmed external IPv4: $EXTERNAL_IPV4"
-        break
-      fi
-    done
-
-    # Fallback, если совпадений нет
-    if [[ -z "$EXTERNAL_IPV4" ]]; then
-      EXTERNAL_IPV4="$first"
-      log "$LOG_INFO" "Fallback external IPv4: $EXTERNAL_IPV4"
-    fi
-  fi
-
-  unset counts
-  declare -A counts
-  first=""
+  EXTERNAL_IPV4=""; EXTERNAL_IPV6=""
+  if [[ "$IPV6_ONLY" != true ]]; then EXTERNAL_IPV4=$(external_ip_family 4); fi
   if [[ "$IPV6_ONLY" == true ]] || { [[ "$IPV6_SUPPORTED" -eq 0 ]] && [[ "$IPV4_ONLY" != true ]]; }; then
-    log "$LOG_INFO" "Checking external IPv6 addresses"
-    for service in "${IDENTITY_SERVICES[@]}"; do
-      ip="$(make_request GET "https://$service" --ip-version 6 2>/dev/null)"
-      if [[ -n "$ip" && "$ip" =~ ^[0-9a-fA-F:]+$ && "$ip" == *:* ]]; then
-        [[ -n "$first" ]] || first="$ip"
-        counts[$ip]=$(( ${counts[$ip]:-0} + 1 ))
-        log "$LOG_INFO" "[$service] IPv6: $ip"
-      fi
-    done
-
-    EXTERNAL_IPV6=""
-    for ip in "${!counts[@]}"; do
-      if [[ ${counts[$ip]} -ge 2 ]]; then
-        EXTERNAL_IPV6="$ip"
-        log "$LOG_INFO" "Confirmed external IPv6: $EXTERNAL_IPV6"
-        break
-      fi
-    done
-
-    if [[ -z "$EXTERNAL_IPV6" ]]; then
-      EXTERNAL_IPV6="$first"
-      log "$LOG_INFO" "Fallback external IPv6: $EXTERNAL_IPV6"
-    fi
+    EXTERNAL_IPV6=$(external_ip_family 6)
   fi
+}
+
+
+# Small, private per-connection cache. No cross-route reuse.
+cached_probe_get() {
+  local name="$1" family="$2" url="$3" file="" data
+  if [[ -n ${PROBE_CACHE_DIR:-} && -d "$PROBE_CACHE_DIR" ]]; then
+    file="$PROBE_CACHE_DIR/$name.$family"
+    if [[ -f "$file" ]]; then cat "$file"; return; fi
+  fi
+  data=$(make_request GET "$url" --ip-version "$family")
+  # Do not cache failures or invalid bootstrap responses.
+  if [[ -n "$file" ]]; then
+    case "$name" in
+      fast) if jq -e '(.client|type)=="object" and (.targets|type)=="array"' >/dev/null 2>&1 <<<"$data"; then printf '%s' "$data" > "$file"; fi;;
+      cloudflare) if grep -Eq '^ip=[^[:space:]]+' <<<"$data" && grep -Eq '^colo=[A-Z]{3}' <<<"$data"; then printf '%s' "$data" > "$file"; fi;;
+    esac
+  fi
+  printf '%s' "$data"
 }
 
 get_asn() {
@@ -980,8 +1033,58 @@ get_asn() {
   fi
 }
 
+# CDN airport / metro lookup from GeoCheck v0.3.0 (MIT; notice below).
+declare -A IATA_COUNTRIES=(
+  [AMS]=NL [RTM]=NL [EIN]=NL [FRA]=DE [MUC]=DE [DUS]=DE [HAM]=DE [BER]=DE [TXL]=DE [STR]=DE
+  [LHR]=GB [LON]=GB [LGW]=GB [MAN]=GB [EDI]=GB [GLA]=GB [BHX]=GB [CDG]=FR [PAR]=FR [ORY]=FR
+  [MRS]=FR [LYS]=FR [BOD]=FR [LIL]=FR [MAD]=ES [BCN]=ES [VLC]=ES [AGP]=ES [PMI]=ES [BIO]=ES
+  [MXP]=IT [MIL]=IT [LIN]=IT [FCO]=IT [ROM]=IT [NAP]=IT [PMO]=IT [VCE]=IT [BLQ]=IT [VIE]=AT
+  [ZRH]=CH [GVA]=CH [BSL]=CH [PRG]=CZ [WAW]=PL [KRK]=PL [GDN]=PL [POZ]=PL [WRO]=PL [BUD]=HU
+  [OTP]=RO [BUH]=RO [CLJ]=RO [SOF]=BG [ATH]=GR [SKG]=GR [IST]=TR [SAW]=TR [ADB]=TR [ESB]=TR
+  [AYT]=TR [ARN]=SE [STO]=SE [GOT]=SE [MMA]=SE [CPH]=DK [OSL]=NO [SVG]=NO [HEL]=FI [KEF]=IS
+  [DUB]=IE [ORK]=IE [LIS]=PT [OPO]=PT [BRU]=BE [LUX]=LU [ZAG]=HR [BEG]=RS [SKP]=MK [TIA]=AL
+  [LJU]=SI [BTS]=SK [SJJ]=BA [TGD]=ME [PRN]=XK [RIX]=LV [VNO]=LT [TLL]=EE [SVO]=RU [DME]=RU
+  [VKO]=RU [MOW]=RU [LED]=RU [KZN]=RU [SVX]=RU [OVB]=RU [KJA]=RU [ROV]=RU [AER]=RU [KHV]=RU
+  [VVO]=RU [KBP]=UA [IEV]=UA [ODS]=UA [LWO]=UA [HRK]=UA [MSQ]=BY [KIV]=MD [TBS]=GE [EVN]=AM
+  [GYD]=AZ [MLA]=MT [LCA]=CY [NIC]=CY [IAD]=US [DCA]=US [BWI]=US [WDC]=US [JFK]=US [EWR]=US
+  [LGA]=US [NYC]=US [BUF]=US [ROC]=US [ORD]=US [MDW]=US [CHI]=US [IND]=US [CMH]=US [CLE]=US
+  [DTW]=US [MKE]=US [LAX]=US [BUR]=US [SNA]=US [ONT]=US [SAN]=US [SJC]=US [SFO]=US [OAK]=US
+  [SEA]=US [PDX]=US [BOI]=US [SLC]=US [DEN]=US [ABQ]=US [PHX]=US [TUS]=US [LAS]=US [DFW]=US
+  [DAL]=US [IAH]=US [HOU]=US [AUS]=US [SAT]=US [ELP]=US [OKC]=US [TUL]=US [ATL]=US [MIA]=US
+  [TPA]=US [MCO]=US [JAX]=US [CLT]=US [RDU]=US [RIC]=US [ORF]=US [BOS]=US [PHL]=US [PIT]=US
+  [MSP]=US [MCI]=US [STL]=US [OMA]=US [BNA]=US [MEM]=US [ANC]=US [HNL]=US [SJU]=PR [YYZ]=CA
+  [YUL]=CA [YVR]=CA [YYC]=CA [YEG]=CA [YOW]=CA [YWG]=CA [YHZ]=CA [YQM]=CA [YXE]=CA [MEX]=MX
+  [QRO]=MX [GDL]=MX [MTY]=MX [TIJ]=MX [CUN]=MX [GRU]=BR [SAO]=BR [CGH]=BR [VCP]=BR [GIG]=BR
+  [RIO]=BR [BSB]=BR [POA]=BR [CWB]=BR [FOR]=BR [REC]=BR [SSA]=BR [MAO]=BR [CNF]=BR [BEL]=BR
+  [FLN]=BR [EZE]=AR [BUE]=AR [AEP]=AR [COR]=AR [SCL]=CL [LIM]=PE [BOG]=CO [MDE]=CO [CLO]=CO
+  [BAQ]=CO [UIO]=EC [GYE]=EC [CCS]=VE [ASU]=PY [MVD]=UY [LPB]=BO [VVI]=BO [PTY]=PA [SJO]=CR
+  [GUA]=GT [SAL]=SV [TGU]=HN [MGA]=NI [BZE]=BZ [SDQ]=DO [STI]=DO [KIN]=JM [CUR]=CW [POS]=TT
+  [HAV]=CU [NAS]=BS [BGI]=BB [NRT]=JP [HND]=JP [TYO]=JP [KIX]=JP [ITM]=JP [OSA]=JP [NGO]=JP
+  [FUK]=JP [CTS]=JP [OKA]=JP [SDJ]=JP [ICN]=KR [SEL]=KR [GMP]=KR [PUS]=KR [CJU]=KR [HKG]=HK
+  [MFM]=MO [TPE]=TW [KHH]=TW [TSA]=TW [SIN]=SG [KUL]=MY [JHB]=MY [PEN]=MY [BKI]=MY [KCH]=MY
+  [BKK]=TH [DMK]=TH [CNX]=TH [HKT]=TH [HAN]=VN [SGN]=VN [DAD]=VN [MNL]=PH [CEB]=PH [DVO]=PH
+  [CGK]=ID [JKT]=ID [DPS]=ID [SUB]=ID [MES]=ID [UPG]=ID [PNH]=KH [RGN]=MM [VTE]=LA [BWN]=BN
+  [DIL]=TL [BOM]=IN [DEL]=IN [MAA]=IN [BLR]=IN [HYD]=IN [CCU]=IN [AMD]=IN [PNQ]=IN [NAG]=IN
+  [COK]=IN [JAI]=IN [LKO]=IN [PAT]=IN [IXC]=IN [BBI]=IN [CMB]=LK [DAC]=BD [CGP]=BD [KTM]=NP
+  [MLE]=MV [PBH]=BT [KHI]=PK [LHE]=PK [ISB]=PK [KBL]=AF [PEK]=CN [PKX]=CN [PVG]=CN [SHA]=CN
+  [CAN]=CN [SZX]=CN [CTU]=CN [HGH]=CN [TSN]=CN [WUH]=CN [XIY]=CN [CKG]=CN [KMG]=CN [SHE]=CN
+  [TAO]=CN [NKG]=CN [FOC]=CN [XMN]=CN [CGO]=CN [CSX]=CN [HRB]=CN [URC]=CN [LHW]=CN [ULN]=MN
+  [ALA]=KZ [NQZ]=KZ [TSE]=KZ [FRU]=KG [TAS]=UZ [DYU]=TJ [ASB]=TM [DXB]=AE [AUH]=AE [SHJ]=AE
+  [FJR]=AE [DOH]=QA [KWI]=KW [BAH]=BH [MCT]=OM [RUH]=SA [JED]=SA [DMM]=SA [TLV]=IL [HFA]=IL
+  [AMM]=JO [BEY]=LB [BGW]=IQ [EBL]=IQ [BSR]=IQ [IKA]=IR [THR]=IR [DAM]=SY [SAH]=YE [JNB]=ZA
+  [CPT]=ZA [DUR]=ZA [LOS]=NG [ABV]=NG [KAN]=NG [ACC]=GH [NBO]=KE [MBA]=KE [DAR]=TZ [KGL]=RW
+  [EBB]=UG [ADD]=ET [JIB]=DJ [MGQ]=SO [CAI]=EG [ALY]=EG [CMN]=MA [RBA]=MA [TNG]=MA [TUN]=TN
+  [ALG]=DZ [TIP]=LY [KRT]=SD [DKR]=SN [ABJ]=CI [DLA]=CM [NSI]=CM [LFW]=TG [COO]=BJ [OUA]=BF
+  [BKO]=ML [NIM]=NE [LAD]=AO [MPM]=MZ [HRE]=ZW [LUN]=ZM [GBE]=BW [WDH]=NA [BLZ]=MW [MRU]=MU
+  [TNR]=MG [RUN]=RE [SEZ]=SC [FIH]=CD [BZV]=CG [LBV]=GA [SYD]=AU [MEL]=AU [BNE]=AU [PER]=AU
+  [ADL]=AU [CBR]=AU [HBA]=AU [DRW]=AU [OOL]=AU [AKL]=NZ [CHC]=NZ [WLG]=NZ [NAN]=FJ [POM]=PG
+  [NOU]=NC [PPT]=PF [GUM]=GU [APW]=WS [VLI]=VU
+)
+
 get_iata_location() {
-  local iata_code="$1" family="${2:-4}"
+  local iata_code="${1^^}" family="${2:-4}"
+  [[ "$iata_code" =~ ^[A-Z]{3}$ ]] || return 1
+  if [[ -n ${IATA_COUNTRIES[$iata_code]:-} ]]; then printf "%s" "${IATA_COUNTRIES[$iata_code]}"; return; fi
   local url="https://www.air-port-codes.com/api/v1/single"
   local payload="iata=$iata_code"
   local apc_auth="96dc04b3fb"
@@ -994,20 +1097,15 @@ get_iata_location() {
     --data "$payload" \
     --ip-version "$family")
 
-  process_json "$response" ".airport.country.iso"
+  valid_country "$(process_json "$response" ".airport.country.iso" 2>/dev/null)"
 }
 
-is_ipv6_over_ipv4_service() {
-  local service="$1"
-  for s in "${IPV6_OVER_IPV4_SERVICES[@]}"; do
-    [[ "$s" == "$service" ]] && return 0
-  done
-  return 1
-}
+
 
 spinner_start() {
   local progress_label="${1:-}" current_service line cols i=0 progress_ip
-  local -a frames=('⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏')
+  local LC_ALL=C.UTF-8
+  local -a frames=('.' '..' '…')
   [[ -t 2 && -n ${TERM:-} && ${TERM:-} != dumb ]] || return 0
   spinner_running=true
   # The title stays above the animated line instead of being repainted each frame.
@@ -1034,10 +1132,10 @@ spinner_start() {
       if [[ -n ${SPINNER_IP_FILE:-} && -f $SPINNER_IP_FILE ]]; then
         progress_ip=$(cat "$SPINNER_IP_FILE" 2>/dev/null)
       fi
-      line=" ${frames[i]} Checking${progress_label:+ $progress_label}${progress_ip:+ $progress_ip}: $current_service"
+      line=" ${progress_label:-Checking}${progress_ip:+ · $progress_ip}  →  ${current_service:-Detecting external IP}${frames[i]}"
       printf '\r\033[2K%s' "$(color HEADER "${line:0:cols-1}")" >&2
       i=$(( (i+1) % ${#frames[@]} ))
-      sleep 0.12
+      sleep 0.32
     done
   ) &
   spinner_pid=$!
@@ -1092,7 +1190,8 @@ make_request() {
   local method="$1"
   local url="$2"
   shift 2
-  local ip_version user_agent json data headers response_with_code response http_code
+  local ip_version user_agent json data response_with_code response http_code h
+  local -a headers=()
   local curl_args=(
     --silent --compressed
     --retry-connrefused --retry-all-errors
@@ -1152,20 +1251,12 @@ make_request() {
     curl_args+=(-H 'Content-Type: application/x-www-form-urlencoded')
   fi
 
-  if [[ -n "$PROXY_ADDR" ]]; then
-    curl_args+=(--proxy "socks5h://$PROXY_ADDR")
-  fi
-
-  if [[ -n "$INTERFACE_NAME" ]]; then
-    curl_args+=(--interface "$INTERFACE_NAME")
-  fi
-
   curl_args+=("$url")
 
   response_with_code=$(timed_curl "$CURL_TIMEOUT"s "${curl_args[@]}" $SELECTED_DOH_URL)
   local exit_status=$?
 
-  if [[ $exit_status -eq 124 ]]; then
+  if [[ $exit_status -ne 0 ]]; then
     echo ""
     return 0
   fi
@@ -1173,7 +1264,7 @@ make_request() {
   http_code=$(tail -n1 <<<"$response_with_code")
   response=$(sed '$d' <<<"$response_with_code")
 
-  if [[ "$http_code" == "403" || "$http_code" == "429" ]]; then
+  if [[ "$http_code" != 2?? ]]; then
     echo ""
     return 0
   fi
@@ -1205,7 +1296,8 @@ probe_service() {
   local service="$1"
   local ip_version="$2"
   local ip="$3"
-  local built display_name url response_format headers_line request_params response
+  local display_name url response_format headers_line response h
+  local -a built=() request_params=() hs=()
 
   mapfile -t built < <(service_build_request "$service" "$ip" "$ip_version")
   display_name="${built[0]}"
@@ -1222,15 +1314,17 @@ probe_service() {
     done
   fi
 
-  if [[ "$ip_version" == "6" ]] && is_ipv6_over_ipv4_service "$service"; then
-    # This address-based API uses IPv4 transport. Never leak a bound IPv6 column onto IPv4.
-    if [[ -n "$INTERFACE_NAME" ]]; then printf "N/S"; return; fi
-    ip_version="4"
-  fi
+  # Never change an IPv6 column to IPv4 transport.
 
   response=$(make_request GET "$url" "${request_params[@]}" --ip-version "$ip_version")
 
-  process_response "$service" "$response" "$display_name" "$response_format"
+  local result
+  result=$(process_response "$service" "$response" "$display_name" "$response_format")
+  if [[ "$service" == IPINFO_IO && "$result" == N/A ]]; then
+    response=$(make_request GET "https://ipinfo.io/$ip/json" --ip-version "$ip_version")
+    result=$(valid_country "$(jq -r '.country // empty' <<<"$response" 2>/dev/null)") || result=N/A
+  fi
+  printf '%s' "$result"
 }
 
 process_response() {
@@ -1251,8 +1345,8 @@ process_response() {
   fi
 
   if ! is_valid_json "$response"; then
-    log "$LOG_ERROR" "Invalid JSON response from $display_name: $response"
-    return 1
+    log "$LOG_ERROR" "Invalid JSON response from $display_name"
+    printf N/A; return
   fi
 
   case "$service" in
@@ -1263,7 +1357,7 @@ process_response() {
       jq_filter='.country'
       ;;
     IPINFO_IO)
-      jq_filter='.data.country'
+      jq_filter='.data.country // .country'
       ;;
     IPREGISTRY)
       jq_filter='.location.country.code'
@@ -1281,7 +1375,7 @@ process_response() {
       jq_filter='.[0].country'
       ;;
     IPAPI_IS)
-      jq_filter='.location.country_code'
+      jq_filter='.location.country_code // .cc'
       ;;
     IPBASE_COM)
       jq_filter='.data.location.country.alpha2'
@@ -1300,7 +1394,7 @@ process_response() {
       ;;
   esac
 
-  process_json "$response" "$jq_filter"
+  valid_country "$(process_json "$response" "$jq_filter" 2>/dev/null)" || printf N/A
 }
 
 # Classify only confirmed DNS NODATA, never DNS errors or timeouts.
@@ -1324,7 +1418,8 @@ classify_ipv6_failure() {
     AI_CHATGPT_APP) hosts=(ios.chat.openai.com android.chat.openai.com);;
     REDDIT|REDDIT_GUEST_ACCESS) hosts=(www.reddit.com);;
     DEEZER) hosts=(www.deezer.com);;
-    TIKTOK) hosts=(www.tiktok.com);;
+    TIKTOK|TIKTOK_WEB) hosts=(www.tiktok.com);;
+    NETFLIX_LICENSED|NETFLIX_ORIGINALS) hosts=(www.netflix.com);;
     OOKLA_SPEEDTEST) hosts=(www.speedtest.net);;
     STEAM) hosts=(store.steampowered.com);;
     EPIC) hosts=(www.epicgames.com);;
@@ -1334,7 +1429,7 @@ classify_ipv6_failure() {
     TWITCH) hosts=(gql.twitch.tv);;
     *)
       config=${PRIMARY_SERVICES[$service]:-}
-      if [[ -n "$config" && -z ${PRIMARY_SERVICES_CUSTOM_HANDLERS[$service]:-} ]] && ! is_ipv6_over_ipv4_service "$service"; then
+      if [[ -n "$config" && -z ${PRIMARY_SERVICES_CUSTOM_HANDLERS[$service]:-} ]]; then
         IFS='|' read -r _ domain _ <<< "$config"
         hosts=("$domain")
       fi;;
@@ -1394,11 +1489,7 @@ process_service() {
 
   if [[ "$IPV4_ONLY" != true ]]; then
     if [[ "$IPV6_SUPPORTED" -eq 0 && -n "$EXTERNAL_IPV6" ]]; then
-      if is_ipv6_over_ipv4_service "$service"; then
-        log "$LOG_INFO" "Checking $display_name (IPv6 address, IPv4 transport)"
-      else
-        log "$LOG_INFO" "Checking $display_name via IPv6"
-      fi
+      log "$LOG_INFO" "Checking $display_name via IPv6"
       ipv6_result=$(probe_service "$service" 6 "$EXTERNAL_IPV6")
       ipv6_result=$(classify_ipv6_failure "$service" "$ipv6_result")
     fi
@@ -1511,9 +1602,29 @@ run_service_group() {
   read -ra services <<<"${SERVICE_GROUPS[$group]}"
   dir=$(mktemp -d) || return 1
   n=${#services[@]}
+  local GOOGLE_FALLBACK_V4="" GOOGLE_FALLBACK_V6="" google_index=-1 service_result
+  if [[ "$group" == custom && " ${services[*]} " == *" YOUTUBE "* ]]; then
+    for i in "${!services[@]}"; do
+      [[ "${services[i]}" == GOOGLE ]] || continue
+      google_index=$i
+      (
+        ARR_PRIMARY=(); ARR_CUSTOM=(); ARR_CDN=()
+        run_service_group_serial "$group" GOOGLE
+        declare -p ARR_PRIMARY ARR_CUSTOM ARR_CDN > "$dir/$i"
+      )
+      local -a ARR_C=()
+      eval "$(sed -n 's/^declare -a ARR_CUSTOM=/ARR_C=/p' "$dir/$i")"
+      service_result=${ARR_C[0]:-}
+      service_result=${service_result#*|||}
+      GOOGLE_FALLBACK_V4=${service_result%%|||*}
+      GOOGLE_FALLBACK_V6=${service_result#*|||}
+      break
+    done
+  fi
   for ((i=0;i<n;i+=THREADS)); do
     pids=()
     for ((j=i;j<n && j<i+THREADS;j++)); do
+      ((j != google_index)) || continue
       (
         ARR_PRIMARY=(); ARR_CUSTOM=(); ARR_CDN=()
         run_service_group_serial "$group" "${services[j]}"
@@ -1853,27 +1964,16 @@ lookup_ipapi_co() {
 }
 
 lookup_cloudflare() {
-  local ip_version="$1"
   local response
-
-  response=$(make_request GET "https://www.cloudflare.com/cdn-cgi/trace" --ip-version "$ip_version")
-  while IFS='=' read -r key value; do
-    if [[ "$key" == "loc" ]]; then
-      echo "$value"
-      break
-    fi
-  done <<<"$response"
+  response=$(cached_probe_get cloudflare "$1" https://www.cloudflare.com/cdn-cgi/trace)
+  valid_country "$(sed -nE 's/^loc=([A-Z]{2})\r?$/\1/p' <<<"$response" | head -n1)" || printf N/A
 }
 
 lookup_iplocation_com() {
   local ip_version="$1"
   local response ip
 
-  if [[ -n "$EXTERNAL_IPV4" ]]; then
-    ip="$EXTERNAL_IPV4"
-  else
-    ip="$EXTERNAL_IPV6"
-  fi
+  if [[ "$ip_version" == 4 ]]; then ip="$EXTERNAL_IPV4"; else ip="$EXTERNAL_IPV6"; fi
 
   response=$(make_request POST "https://iplocation.com" --ip-version "$ip_version" --user-agent "$USER_AGENT" --data "ip=$ip")
   process_json "$response" ".country_code"
@@ -1887,21 +1987,30 @@ lookup_2ip() {
   process_json "$response" ".code"
 }
 
+valid_country() {
+  local country="${1^^}"
+  [[ "$country" =~ ^[A-Z]{2}$ && "$country" != WW && "$country" != EU && -n ${COUNTRY_NAMES[$country]:-} ]] || return 1
+  printf '%s' "$country"
+}
+
 get_country_code() {
-    local country="$1" family="${2:-4}"
-    local json
-
-    json=$(request_curl $SELECTED_DOH_URL "-$family" --max-time 5 -s "https://restcountries.com/v3.1/all?fields=name,cca2")
-    if [[ -z "$json" ]] || ! grep -q '"name"' <<<"$json"; then
-        echo ""
-        return
-    fi
-
-    jq -r --arg COUNTRY "$country" '
-        .[]
-        | select(.name.common | ascii_downcase == ($COUNTRY | ascii_downcase))
-        | .cca2
-    ' <<<"$json"
+  local country="$1" family="${2:-4}" cc
+  country="${country,,}"
+  case "$country" in
+    united\ states\ of\ america|usa) printf US; return;;
+    uk|great\ britain) printf GB; return;;
+    czech\ republic) printf CZ; return;;
+    turkey|türkiye) printf TR; return;;
+    russian\ federation) printf RU; return;;
+    south\ korea|republic\ of\ korea) printf KR; return;;
+    north\ korea) printf KP; return;;
+    vietnam|viet\ nam) printf VN; return;;
+    iran|iran,*|iran\ \(islamic\ republic\ of\)) printf IR; return;;
+  esac
+  for cc in "${!COUNTRY_NAMES[@]}"; do
+    if [[ "${COUNTRY_NAMES[$cc],,}" == "$country" ]]; then valid_country "$cc"; return; fi
+  done
+  return 1
 }
 
 lookup_google() {
@@ -1914,10 +2023,12 @@ lookup_google() {
     --user-agent "$USER_AGENT" \
     --ip-version "$ip_version")
 
-  result=$(sed -n "$sed_filter" <<<"$response")
+  result=$(sed -n "$sed_filter" <<<"$response" | head -n1)
+  result=$(valid_country "$result") || result=""
 
   if [[ -z "$result" ]]; then
     result=$(sed -n "$sed_fallback_filter" <<<"$response" | tail -n 1)
+    result=$(valid_country "$result") || result=""
   fi
   
   if [[ -z "$result" ]]; then
@@ -2150,8 +2261,13 @@ geo_ai_classify() {
       fi
       mapfile -t regions < <(grep -aoE ',2,1,200,"[A-Z]{3}"' <<< "$body" |
         sed -E 's/.*"([A-Z]{3})"$/\1/' | sort -u)
+      if ((${#regions[@]} == 0)); then
+        mapfile -t regions < <(grep -aoE ',[0-9]+,[0-9]+,200,"[A-Z]{3}"' <<< "$body" |
+          sed -E 's/.*"([A-Z]{3})"$/\1/' | sort -u)
+      fi
       if ((${#regions[@]} != 1)); then printf N/A; return; fi
       region=${regions[0]}
+      [[ " ABW AFG AGO AIA ALA ALB AND ARE ARG ARM ASM ATA ATF ATG AUS AUT AZE BDI BEL BEN BES BFA BGD BGR BHR BHS BIH BLM BLR BLZ BMU BOL BRA BRB BRN BTN BVT BWA CAF CAN CCK CHE CHL CHN CIV CMR COD COG COK COL COM CPV CRI CUB CUW CXR CYM CYP CZE DEU DJI DMA DNK DOM DZA ECU EGY ERI ESH ESP EST ETH FIN FJI FLK FRA FRO FSM GAB GBR GEO GGY GHA GIB GIN GLP GMB GNB GNQ GRC GRD GRL GTM GUF GUM GUY HKG HMD HND HRV HTI HUN IDN IMN IND IOT IRL IRN IRQ ISL ISR ITA JAM JEY JOR JPN KAZ KEN KGZ KHM KIR KNA KOR KWT LAO LBN LBR LBY LCA LIE LKA LSO LTU LUX LVA MAC MAF MAR MCO MDA MDG MDV MEX MHL MKD MLI MLT MMR MNE MNG MNP MOZ MRT MSR MTQ MUS MWI MYS MYT NAM NCL NER NFK NGA NIC NIU NLD NOR NPL NRU NZL OMN PAK PAN PCN PER PHL PLW PNG POL PRI PRK PRT PRY PSE PYF QAT REU ROU RUS RWA SAU SDN SEN SGP SGS SHN SJM SLB SLE SLV SMR SOM SPM SRB SSD STP SUR SVK SVN SWE SWZ SXM SYC SYR TCA TCD TGO THA TJK TKL TKM TLS TON TTO TUN TUR TUV TWN TZA UGA UKR UMI URY USA UZB VAT VCT VEN VGB VIR VNM VUT WLF WSM YEM ZAF ZMB ZWE " == *" $region "* ]] || { printf N/A; return; }
       log "$LOG_INFO" "Gemini web country: $region"
       case "$region" in RUS|BLR|CHN|PRK|IRN|CUB|SYR) printf Region;; *) printf Yes;; esac;;
     notebooklm)
@@ -2310,18 +2426,31 @@ lookup_chatgpt() {
   process_json "$response" ".derived_fields.country"
 }
 
-lookup_netflix() {
-  local ip_version="$1"
-  local response
-
-  response=$(make_request GET "https://api.fast.com/netflix/speedtest/v2?https=true&token=YXNkZmFzZGxmbnNkYWZoYXNkZmhrYWxm&urlCount=1" --ip-version "$ip_version")
-
-  if is_valid_json "$response"; then
-    process_json "$response" ".client.location.country"
-  else
-    echo ""
-  fi
+fast_response() {
+  cached_probe_get fast "$1" 'https://api.fast.com/netflix/speedtest/v2?https=true&token=YXNkZmFzZGxmbnNkYWZoYXNkZmhrYWxm&urlCount=1'
 }
+lookup_netflix() {
+  local data
+  data=$(fast_response "$1")
+  valid_country "$(jq -r '.client.location.country // empty' <<<"$data" 2>/dev/null)" || printf N/A
+}
+
+# The selected public title page tests are not a playback or subscription test.
+netflix_title_classify() {
+  local id="$1" status="$2" final="$3" body="$4" lower="${4,,}"
+  [[ "$final" =~ ^https://(www\.)?netflix\.com/([a-zA-Z]{2}(-[a-zA-Z]{2})?/)?title/$id([/?#]|$) ]] || { printf N/A; return; }
+  case "$status" in
+    404) printf No;;
+    2??)
+      if [[ "$lower" == *'not available in your country'* || "$lower" == *'not available in your region'* ]]; then printf No
+      elif [[ "$lower" == *'page not found'* || "$lower" == *'something went wrong'* || "$lower" == *'access denied'* ]]; then printf N/A
+      elif [[ "$lower" == *'application/ld+json'* || "$lower" == *'title-info'* || "$lower" == *'data-uia="title-info'* || "$lower" == *'videoid'* ]] && [[ "$body" == *"$id"* ]]; then printf Yes
+      else printf N/A; fi;;
+    *) printf N/A;;
+  esac
+}
+lookup_netflix_licensed() { site_probe "$1" netflix:70143836 https://www.netflix.com/title/70143836; }
+lookup_netflix_originals() { site_probe "$1" netflix:80197526 https://www.netflix.com/title/80197526; }
 
 lookup_spotify() {
   local ip_version="$1"
@@ -2342,32 +2471,62 @@ lookup_deezer() {
 }
 
 
-# The mobile country endpoint and the public website measure different things.
-# Keep a valid country code, but fall back to verified web reachability when
-# the anonymous mobile token/GraphQL endpoint no longer returns a country.
-lookup_reddit() {
-  local ip_version="$1"
-  local basic_access_token="Basic b2hYcG9xclpZdWIxa2c6"
-  local user_agent="Reddit/Version 2025.29.0/Build 2529021/Android 13"
-  local response access_token country
-
-  response=$(make_request POST "https://www.reddit.com/auth/v2/oauth/access-token/loid" \
-    --ip-version "$ip_version" \
-    --user-agent "$user_agent" \
-    --header "Authorization: $basic_access_token" \
-    --json '{"scopes":["email"]}')
-
-  access_token=$(jq -er '.access_token | select(type=="string" and length>0)' <<< "$response" 2>/dev/null) || access_token=""
-  if [[ -n "$access_token" ]]; then
-    response=$(make_request POST "https://gql-fed.reddit.com" \
-      --ip-version "$ip_version" \
-      --user-agent "$user_agent" \
-      --header "Authorization: Bearer $access_token" \
-      --json '{"operationName":"UserLocation","variables":{},"extensions":{"persistedQuery":{"version":1,"sha256Hash":"f07de258c54537e24d7856080f662c1b1268210251e5789c8c08f20d76cc8ab2"}}}')
-    country=$(jq -er '.data.userLocation.countryCode | select(type=="string")' <<< "$response" 2>/dev/null) || country=""
-    if [[ $country =~ ^[A-Z]{2}$ ]]; then printf '%s' "$country"; return; fi
+# Country lookup uses the public chat widget endpoint, following the
+# GeoCheck v0.3.0 finding (MIT), independently of the guest-feed probe.
+reddit_country_classify() {
+  local response="$1" mitigated="" final status body lower
+  local -a countries=()
+  if [[ ${response##*$'\n'} == CF-Mitigated:* ]]; then
+    mitigated=${response##*$'\n'}; mitigated=${mitigated#CF-Mitigated:}
+    response=${response%$'\n'*}
   fi
-  reddit_web_probe "$ip_version"
+  final=${response##*$'\n'}; response=${response%$'\n'*}
+  status=${response##*$'\n'}; body=${response%$'\n'*}
+  lower=${body,,}
+  if ai_cf_challenge "$status" "$body" "$mitigated"; then printf N/A; return; fi
+  if [[ ! $final =~ ^https://www\.reddit\.com/svc/shreddit/reddit-chat([/?#]|$) ]]; then
+    printf N/A; return
+  fi
+  if [[ "$status" == 451 ]] ||
+     [[ "$status" == 403 && $lower == *'blocked by network security'* ]]; then
+    printf No; return
+  fi
+  if [[ "$status" != 2?? || $lower == *'blocked by network security'* ||
+        $lower == *'cf_chl_opt'* || $lower == *'requestsubmit('* ]]; then
+    printf N/A; return
+  fi
+  mapfile -t countries < <(grep -aioE 'country="[a-z]{2}"' <<< "$body" |
+    sed -E 's/.*"([a-zA-Z]{2})"/\1/' | tr '[:lower:]' '[:upper:]' | sort -u)
+  if ((${#countries[@]} == 1)); then valid_country "${countries[0]}" || printf N/A; else printf N/A; fi
+}
+
+lookup_reddit() {
+  local family="$1" response result=N/A browser_timeout="$CURL_TIMEOUT"
+  local url="https://www.reddit.com/svc/shreddit/reddit-chat"
+  ((10#$browser_timeout >= 15)) || browser_timeout=15
+  local -a args=(--silent --compressed --location --max-redirs 10 --proto-redir '=https'
+    --connect-timeout "$CURL_TIMEOUT" --max-time "$CURL_TIMEOUT" "-$family" -A "$USER_AGENT"
+    -w '\n%{http_code}\n%{url_effective}\nCF-Mitigated:%header{cf-mitigated}')
+  local -a browser_args=(--silent --compressed --location --max-redirs 10 --proto-redir '=https'
+    --connect-timeout "$browser_timeout" --max-time "$browser_timeout" "-$family"
+    -w '\n%{http_code}\n%{url_effective}\nCF-Mitigated:%header{cf-mitigated}')
+  [[ -z "$PROXY_ADDR" ]] || browser_args+=(--proxy "socks5h://$PROXY_ADDR")
+  [[ -z "$INTERFACE_NAME" ]] || browser_args+=(--interface "$INTERFACE_NAME")
+  # Prefer the same browser profile and bound source used in the live test.
+  if response=$(ai_browser_request "${browser_args[@]}" "$url" $SELECTED_DOH_URL); then
+    result=$(reddit_country_classify "$response")
+    if [[ "$result" =~ ^[A-Z]{2}$ || "$result" == No ]]; then
+      printf '%s' "$result"; return
+    fi
+  fi
+  if response=$(request_curl "${args[@]}" "$url" $SELECTED_DOH_URL); then
+    result=$(reddit_country_classify "$response")
+  fi
+  if [[ "$result" == N/A && "$family" == 6 && -z "$PROXY_ADDR" ]] &&
+     no_ipv6_dns www.reddit.com; then
+    result=N/S
+  fi
+  printf '%s' "$result"
 }
 
 reddit_web_classify() {
@@ -2449,228 +2608,122 @@ lookup_reddit_guest_access() {
 }
 
 lookup_youtube() {
-    local ip_version="$1"
-    local result curl_ip_flag service_name rest ipv4 ipv6
+  local family="$1" result fallback response
+  local -a regions=()
+  response=$(make_request GET https://www.youtube.com --ip-version "$family" --user-agent "$USER_AGENT")
+  mapfile -t regions < <(grep -aoE '"countryCode"[[:space:]]*:[[:space:]]*"[A-Z]{2}"' <<<"$response" | grep -oE '[A-Z]{2}"$' | tr -d '"' | sort -u)
+  if ((${#regions[@]}==1)) && result=$(valid_country "${regions[0]}"); then printf '%s' "$result"; return; fi
+  # The GeoCheck fallback is useful, but not independent YouTube evidence.
+  if [[ "$family" == 4 ]]; then fallback=${GOOGLE_FALLBACK_V4:-}; else fallback=${GOOGLE_FALLBACK_V6:-}; fi
+  if result=$(valid_country "$fallback"); then printf '%s*' "$result"; else printf N/A; fi
+}
 
-    if [[ "$ip_version" == "4" ]]; then
-        curl_ip_flag="-4"
-    elif [[ "$ip_version" == "6" ]]; then
-        curl_ip_flag="-6"
-    else
-        curl_ip_flag="-4"
+
+# Preserve final URL, HTTP status and anti-bot signals. A 200 alone is insufficient.
+site_classify() {
+  local kind="$1" packet="$2" mitigated="" final status body lower
+  [[ ${packet##*$'\n'} == CF-Mitigated:* ]] || { printf N/A; return; }
+  mitigated=${packet##*$'\n'}; mitigated=${mitigated#CF-Mitigated:}
+  packet=${packet%$'\n'*}; final=${packet##*$'\n'}; packet=${packet%$'\n'*}
+  status=${packet##*$'\n'}; body=${packet%$'\n'*}; lower=${body,,}
+  if ai_cf_challenge "$status" "$body" "$mitigated" ||
+     [[ "$lower" == *'cf_chl_opt'* || "$lower" == *'<title>just a moment'* ]]; then printf N/A; return; fi
+  case "$kind" in
+    google_captcha)
+      [[ "$final" =~ ^https://(www\.)?google\.[a-z.]+/ ]] || { printf N/A; return; }
+      if [[ "$status" == 429 || "$final" == */sorry/* || "$lower" == *'unusual traffic from'* || "$lower" == *'unaddressed abuse'* || "$lower" == *'our systems have detected'* ]]; then printf Yes
+      elif [[ "$status" == 2?? && "$final" == */search* && -n "$body" ]] && [[ "$lower" == *'id="search"'* || "$lower" == *'id="rso"'* || "$lower" == *'id="main"'* || "$lower" == *'google search'* ]]; then printf No
+      else printf N/A; fi;;
+    premium)
+      [[ "$final" =~ ^https://(www\.)?youtube\.com/premium([/?#]|$) ]] || { printf N/A; return; }
+      if [[ "$lower" == *'youtube premium is not available in your country'* ]]; then printf No
+      elif [[ "$status" == 2?? && "$lower" == *'ad-free'* ]]; then printf Yes
+      else printf N/A; fi;;
+    music)
+      [[ "$final" =~ ^https://music\.youtube\.com/ ]] || { printf N/A; return; }
+      if [[ "$lower" == *'youtube music is not available in your area'* || "$lower" == *'youtube music is not available in your country'* ]]; then printf No
+      elif [[ "$status" == 2?? ]] && [[ "$lower" == *'<ytmusic-app'* || "$lower" == *'ytmusic_app'* || "$lower" == *'musicbrowseresponse'* || "$lower" == *'musicimmersiveheaderrenderer'* || "$lower" == *'music.youtube.com/youtubei/'* ]]; then printf Yes
+      else printf N/A; fi;;
+    tiktok)
+      [[ "$final" =~ ^https://(www\.)?tiktok\.com([/?#]|$) ]] || { printf N/A; return; }
+      if [[ "$lower" == *'service is currently unavailable in your region'* || "$lower" == *'tiktok is not available in your country'* || "$lower" == *'tiktok is unavailable in your country'* || "$lower" == *'not available in your region'* ]]; then printf No
+      elif [[ "$status" == 2?? && "$final" != */login* && "$final" != */captcha* && "$lower" != *'verify to continue'* && "$lower" != *'captcha-verify'* ]] &&
+           [[ "$lower" == *'__universal_data_for_rehydration__'* || "$lower" == *'sigi_state'* || "$lower" == *'__next_data__'* ]]; then printf Yes
+      else printf N/A; fi;;
+    netflix:*) netflix_title_classify "${kind#netflix:}" "$status" "$final" "$body";;
+    *) printf N/A;;
+  esac
+}
+site_probe() {
+  local family="$1" kind="$2" url="$3" packet result=N/A browser_timeout="$CURL_TIMEOUT"
+  ((10#$browser_timeout >= 15)) || browser_timeout=15
+  local -a args=(--silent --compressed --location --max-redirs 8 --proto-redir '=https'
+    --connect-timeout "$CURL_TIMEOUT" --max-time "$CURL_TIMEOUT" "-$family" -A "$USER_AGENT"
+    -H 'Accept-Language: en-US,en;q=0.9' -w '\n%{http_code}\n%{url_effective}\nCF-Mitigated:%header{cf-mitigated}')
+  case "$kind" in
+    premium|music) args+=(-H 'Cookie: SOCS=CAISNQgDEitib3FfaWRlbnRpdHlmcm9udGVuZHVpc2VydmVyXzIwMjUwNzMwLjA1X3AwGgJlbiACGgYIgPC_xAY');;
+  esac
+  if packet=$(request_curl "${args[@]}" "$url" $SELECTED_DOH_URL); then
+    result=$(site_classify "$kind" "$packet")
+  fi
+  if [[ "$result" == N/A ]]; then
+    [[ -z "$INTERFACE_NAME" ]] || args+=(--interface "$INTERFACE_NAME")
+    [[ -z "$PROXY_ADDR" ]] || args+=(--proxy "socks5h://$PROXY_ADDR")
+    if packet=$(ai_browser_request "${args[@]}" --connect-timeout "$browser_timeout" --max-time "$browser_timeout" "$url" $SELECTED_DOH_URL); then
+      result=$(site_classify "$kind" "$packet")
     fi
-	
-	result=$(make_request GET "https://www.youtube.com" --ip-version "$ip_version" --user-agent "$USER_AGENT" \
-        | grep -oP '"countryCode":"\K\w+')
-	
-    if [[ -z "$result" || "$result" == "null" || "$result" == "n/a" || ${#result} -gt 7 ]]; then
-        for entry in "${ARR_CUSTOM[@]}"; do
-            service_name="${entry%%|||*}"
-            if [[ "$service_name" == "Google" ]]; then
-                rest="${entry#*|||}"
-                ipv4="${rest%%|||*}"
-                ipv6="${rest#*|||}"
-
-                if [[ "$ip_version" == "4" ]]; then
-                    result="$ipv4"
-                else
-                    result="$ipv6"
-                fi
-
-                break
-            fi
-        done
-		#result=$(lookup_google "$ip_version")
-    fi
-
-    echo "$result"
+  fi
+  printf '%s' "$result"
 }
+lookup_youtube_premium() { site_probe "$1" premium https://www.youtube.com/premium; }
 
+lookup_youtube_music() { site_probe "$1" music https://music.youtube.com/; }
 
-lookup_youtube_premium() {
-  local ip_version="$1"
-  local response is_available
-
-  response=$(make_request GET "https://www.youtube.com/premium" \
-    --ip-version "$ip_version" \
-    --user-agent "$USER_AGENT" \
-    --header "Cookie: SOCS=CAISNQgDEitib3FfaWRlbnRpdHlmcm9udGVuZHVpc2VydmVyXzIwMjUwNzMwLjA1X3AwGgJlbiACGgYIgPC_xAY" \
-    --header "Accept-Language: en-US,en;q=0.9")
-
-  if [[ -z "$response" ]]; then
-    echo ""
-    return
-  fi
-
-  is_available=$(grep -io "youtube premium is not available in your country" <<<"$response")
-
-  if [[ -z "$is_available" ]]; then
-    is_available="Yes"
-    color_name="SERVICE"
-  else
-    is_available="No"
-    color_name="HEART"
-  fi
-
-  print_value_or_colored "$is_available" "$color_name"
-}
-
-lookup_youtube_music() {
-  local ip_version="$1"
-  local response is_available
-
-  response=$(make_request GET "https://music.youtube.com/" \
-    --ip-version "$ip_version" \
-    --user-agent "$USER_AGENT" \
-    --header "Cookie: SOCS=CAISNQgDEitib3FfaWRlbnRpdHlmcm9udGVuZHVpc2VydmVyXzIwMjUwNzMwLjA1X3AwGgJlbiACGgYIgPC_xAY" \
-    --header "Accept-Language: en-US,en;q=0.9")
-
-  if [[ -z "$response" ]]; then
-    echo ""
-    return
-  fi
-
-  is_available=$(grep -io "YouTube Music is not available in your area" <<<"$response")
-
-  if [[ -z "$is_available" ]]; then
-    is_available="Yes"
-    color_name="SERVICE"
-  else
-    is_available="No"
-    color_name="HEART"
-  fi
-
-  print_value_or_colored "$is_available" "$color_name"
-}
-
-lookup_google_search_captcha() {
-  local ip_version="$1"
-  local response is_captcha color_name
-
-  response=$(make_request GET "https://www.google.com/search?q=cats" --ip-version "$ip_version" \
-    --user-agent "$USER_AGENT" \
-    --header "Accept-Language: en-US,en;q=0.9")
-
-  if [[ -z "$response" ]]; then
-    echo ""
-    return
-  fi
-
-  is_captcha=$(grep -iE "unusual traffic from|is blocked|unaddressed abuse" <<<"$response")
-
-  if [[ -z "$is_captcha" ]]; then
-    is_captcha="No"
-    color_name="SERVICE"
-  else
-    is_captcha="Yes"
-    color_name="HEART"
-  fi
-
-  print_value_or_colored "$is_captcha" "$color_name"
-}
+lookup_google_search_captcha() { site_probe "$1" google_captcha "https://www.google.com/search?q=cats"; }
 
 lookup_bing() {
-  local ip_version="$1"
-  local curl_ip_flag country
-  if [[ "$ip_version" == "4" ]]; then
-	  curl_ip_flag="-4"
-  elif [[ "$ip_version" == "6" ]]; then
-	  curl_ip_flag="-6"
-  else
-	  curl_ip_flag="-4"
+  local family="$1" packet body status final region
+  local -a args=(-s --compressed -L --max-redirs 8 --proto-redir '=https' "-$family" -A "$USER_AGENT"
+    --connect-timeout "$CURL_TIMEOUT" --max-time "$CURL_TIMEOUT" -w '\n%{http_code}\n%{url_effective}')
+  if packet=$(request_curl "${args[@]}" https://www.bing.com/search?q=cats $SELECTED_DOH_URL); then
+    final=${packet##*$'\n'}; packet=${packet%$'\n'*}; status=${packet##*$'\n'}; body=${packet%$'\n'*}
+    if [[ "$status" == 2?? && "$final" =~ ^https://cn\.bing\.com/ ]]; then printf CN; return; fi
+    if [[ "$status" == 2?? && "$final" =~ ^https://(www\.)?bing\.com/ ]]; then
+      region=$(grep -oP 'Region\s*:\s*"\K[A-Z]{2}(?=")' <<<"$body" | head -n1)
+      if valid_country "$region"; then return; fi
+    fi
   fi
-
-  curl_args=()
-
-  if [[ -n "$PROXY_ADDR" ]]; then
-    curl_args+=(--proxy "socks5h://$PROXY_ADDR")
+  if packet=$(request_curl "${args[@]}" https://login.live.com/ $SELECTED_DOH_URL); then
+    final=${packet##*$'\n'}; packet=${packet%$'\n'*}; status=${packet##*$'\n'}; body=${packet%$'\n'*}
+    if [[ "$status" == 2?? && "$final" =~ ^https://login\.live\.com/ ]]; then
+      region=$(grep -oP '"sRequestCountry"\s*:\s*"\K[A-Z]{2}(?=")' <<<"$body" | head -n1)
+      if valid_country "$region"; then return; fi
+    fi
   fi
-
-  if [[ -n "$INTERFACE_NAME" ]]; then
-    curl_args+=(--interface "$INTERFACE_NAME")
-  fi
-	  
-  local tmpresult=$(timed_curl "$CURL_TIMEOUT" $SELECTED_DOH_URL -sL $curl_ip_flag "${curl_args[@]}" "https://www.bing.com/search?q=cats" --user-agent "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36")
-  
-  local isCN=$(echo "$tmpresult" | grep 'cn.bing.com')
-  local region=$(echo "$tmpresult" | grep -woP 'Region\s{0,}:\s{0,}"\K[^"]+')
-  
-  if [ -n "$isCN" ]; then
-    region='CN'
-  fi
-  
-  region="${region:0:2}"
-  
-  if [[ "$region" == "WW" ]]; then
-	tmpresult=$(timed_curl "$CURL_TIMEOUT" $SELECTED_DOH_URL -s "https://login.live.com" $curl_ip_flag "${curl_args[@]}" --user-agent "$USER_AGENT")
-	region=$(echo "$tmpresult" | grep -oP '"sRequestCountry":"\K[^"]*' | head -n1)
-  fi
-
-  echo "$region"
+  printf N/A
 }
 
+spotify_signup_classify() {
+  local status launched
+  status=$(jq -er 'if type=="object" then .status // empty | tostring else empty end' <<<"$1" 2>/dev/null) || status=""
+  launched=$(jq -er 'if type=="object" then .is_country_launched | select(type=="boolean" or type=="string") | tostring else empty end' <<<"$1" 2>/dev/null) || launched=""
+  if [[ "$status" == 120 || "$status" == 320 || "$launched" == false ]]; then printf No
+  elif [[ "$launched" == true ]]; then printf Yes
+  else printf N/A; fi
+}
 lookup_spotify_signup() {
-
-  local ip_version="$1"
-  local response status is_country_launched available color_name
-  local curl_ip_flag="-$ip_version"
-  local -a curl_args=()
-  [[ -n "$PROXY_ADDR" ]] && curl_args+=(--proxy "socks5h://$PROXY_ADDR")
-  [[ -n "$INTERFACE_NAME" ]] && curl_args+=(--interface "$INTERFACE_NAME")
-
-  response=$(timed_curl "$CURL_TIMEOUT" $SELECTED_DOH_URL -s "https://spclient.wg.spotify.com/signup/public/v1/account/?validate=1&key=$SPOTIFY_API_KEY" $curl_ip_flag "${curl_args[@]}" \
-    --header "X-Client-Id: $SPOTIFY_CLIENT_ID" \
-	--user-agent "$USER_AGENT")
-
-  [[ -n "$response" ]] || return 0
-  status=$(process_json "$response" ".status")
-  is_country_launched=$(process_json "$response" ".is_country_launched")
-
-  if [[ "$status" == "120" || "$status" == "320" || "$is_country_launched" == "false" ]]; then
-    available="No"
-    color_name="HEART"
-  else
-    available="Yes"
-    color_name="SERVICE"
-  fi
-
-  print_value_or_colored "$available" "$color_name"
+  local response family="$1" status result
+  response=$(request_curl -s --compressed "-$family" --connect-timeout "$CURL_TIMEOUT" --max-time "$CURL_TIMEOUT" -A "$USER_AGENT" -H "X-Client-Id: $SPOTIFY_CLIENT_ID" -w '\n%{http_code}' "https://spclient.wg.spotify.com/signup/public/v1/account/?validate=1&key=$SPOTIFY_API_KEY" $SELECTED_DOH_URL) || { printf N/A; return; }
+  status=${response##*$'\n'}; response=${response%$'\n'*}
+  result=$(spotify_signup_classify "$response")
+  if [[ "$status" == 2?? || ( "$result" == No && ( "$status" == 400 || "$status" == 403 ) ) ]]; then printf '%s' "$result"; else printf N/A; fi
 }
 
 lookup_amazon_prime() {
-  local ip_version="$1"
-  local curl_ip_flag
-  if [[ "$ip_version" == "4" ]]; then
-	  curl_ip_flag="-4"
-  elif [[ "$ip_version" == "6" ]]; then
-	  curl_ip_flag="-6"
-  else
-	  curl_ip_flag="-4"
-  fi
-
-  curl_args=()
-
-  if [[ -n "$PROXY_ADDR" ]]; then
-    curl_args+=(--proxy "socks5h://$PROXY_ADDR")
-  fi
-
-  if [[ -n "$INTERFACE_NAME" ]]; then
-    curl_args+=(--interface "$INTERFACE_NAME")
-  fi
-	  
-  local tmpresult=$(timed_curl "$CURL_TIMEOUT" $SELECTED_DOH_URL -sL $curl_ip_flag "${curl_args[@]}" "https://www.primevideo.com" --user-agent "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36")
-  
-  local isBlocked=$(echo "$tmpresult" | grep -i 'isServiceRestricted')
-  local region=$(echo "$tmpresult" | grep -woP '"currentTerritory":"\K[^"]+' | head -n 1)
-  
-  if [[ -z "$is_available" ]]; then
-    region="${region:0:2}"
-    echo "$region"
-  else
-    is_available="No"
-    color_name="HEART"
-	print_value_or_colored "$is_available" "$color_name"
-  fi
+  local response family="$1" region
+  response=$(request_curl -sL --compressed --max-redirs 8 --proto-redir '=https' "-$family" --max-time "$CURL_TIMEOUT" -A "$USER_AGENT" https://www.primevideo.com/ $SELECTED_DOH_URL) || response=""
+  region=$(grep -oP '"currentTerritory"\s*:\s*"\K[A-Z]{2}(?=")' <<<"$response" | head -n1)
+  valid_country "$region" || printf N/A
 }
 
 lookup_apple() {
@@ -2800,35 +2853,25 @@ lookup_tiktok() {
   process_json "$response" ".body.appProps.region"
 }
 
+lookup_tiktok_web() { site_probe "$1" tiktok https://www.tiktok.com/; }
+lookup_cloudflare_cdn() {
+  local data iata
+  data=$(cached_probe_get cloudflare "$1" https://www.cloudflare.com/cdn-cgi/trace)
+  iata=$(sed -nE 's/^colo=([A-Z]{3})\r?$/\1/p' <<<"$data" | head -n1)
+  get_iata_location "$iata" "$1" || printf N/A
+}
 lookup_youtube_cdn() {
-  local ip_version="$1"
-  local response iata location
-
-  response=$(make_request GET "https://redirector.googlevideo.com/report_mapping?di=no" --ip-version "$ip_version")
-  iata=$(echo "$response" | awk '{print $3}' | cut -f2 -d'-' | cut -c1-3)
-  iata=${iata^^}
-
-  if [[ -z "$iata" ]]; then
-    echo ""
-    return
-  fi
-
-  location=$(get_iata_location "$iata" "$ip_version")
-  echo "$location"
+  local family="$1" response iata
+  response=$(make_request GET https://redirector.googlevideo.com/report_mapping?di=no --ip-version "$family")
+  # e.g. client-address => fra... / prefix-fra...
+  iata=$(awk '$2=="=>" {print $3}' <<<"$response" | tr '[:lower:]' '[:upper:]' | sed -nE 's/^[^-]*-//; s/^([A-Z]{3}).*/\1/p' | head -n1)
+  get_iata_location "$iata" "$family" || printf N/A
 }
 
 lookup_netflix_cdn() {
-  local ip_version="$1"
-  local response
-
-  # TODO: Make contant
-  response=$(make_request GET "https://api.fast.com/netflix/speedtest/v2?https=true&token=YXNkZmFzZGxmbnNkYWZoYXNkZmhrYWxm&urlCount=1" --ip-version "$ip_version")
-
-  if is_valid_json "$response"; then
-    process_json "$response" ".targets[0].location.country"
-  else
-    echo ""
-  fi
+  local data
+  data=$(fast_response "$1")
+  valid_country "$(jq -r '.targets[0].location.country // empty' <<<"$data" 2>/dev/null)" || printf N/A
 }
 
 lookup_ookla_speedtest() {
@@ -2910,6 +2953,7 @@ main() {
     IPV4_ONLY=true
   fi
   install_dependencies
+  PROBE_CACHE_DIR=$(mktemp -d) || PROBE_CACHE_DIR=""
   check_doh
   
   check_ip_support 4
@@ -2964,6 +3008,8 @@ public_ipv4() {
   local a b c d
   IFS=. read -r a b c d <<< "$1"
   [[ $a =~ ^[0-9]+$ && $b =~ ^[0-9]+$ && $c =~ ^[0-9]+$ && $d =~ ^[0-9]+$ ]] || return 1
+  (( 10#$a <= 255 && 10#$b <= 255 && 10#$c <= 255 && 10#$d <= 255 )) || return 1
+  a=$((10#$a)); b=$((10#$b)); c=$((10#$c)); d=$((10#$d))
   (( a > 0 && a < 224 && a != 10 && a != 127 &&
      !(a == 100 && b >= 64 && b <= 127) &&
      !(a == 169 && b == 254) && !(a == 172 && b >= 16 && b <= 31) &&
@@ -3044,6 +3090,9 @@ dashboard_preview_columns() {
 
 collect_column() (
   local label="$1" addr="$2" family="$3" mode="${4:-bind}"
+  local PROBE_CACHE_DIR
+  PROBE_CACHE_DIR=$(mktemp -d) || PROBE_CACHE_DIR=""
+  trap '[[ -z "${PROBE_CACHE_DIR:-}" ]] || rm -rf -- "$PROBE_CACHE_DIR"' EXIT
   JSON_OUTPUT=true
   unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
   ARR_PRIMARY=(); ARR_CUSTOM=(); ARR_CDN=()
@@ -3147,7 +3196,7 @@ print_combined() {
   summary=$(jq -c '[.[] | [.results | (.primary[]?, .custom[]?, .gaming[]?) | select(.service != "Ubisoft") | (.ipv4 // .ipv6 // "") | select(test("^[A-Z]{2}$") and . != "EU")] | group_by(.) | map({code:.[0],n:length}) | sort_by(-.n,.code)]' <<< "$data")
   model=$(jq -c --argjson summary "$summary" '
     def ai: . as $s | (["ChatGPT (Web)", "ChatGPT (App)", "OpenAI API", "Gemini (Web)", "Gemini API", "NotebookLM", "Claude (Web)", "Claude API", "Grok (Web)", "Grok API", "DeepSeek (Web)", "DeepSeek API", "Qwen API", "Kimi API", "GLM API", "MiniMax API", "Mistral API", "Perplexity (Web)"] | index($s)) != null;
-    def avail: . == "Google Search Captcha" or . == "YouTube Premium" or . == "YouTube Music" or . == "Spotify Signup" or . == "Reddit (Guest Access)";
+    def avail: . == "Google Search Captcha" or . == "YouTube Premium" or . == "YouTube Music" or . == "Spotify Signup" or . == "Reddit (Guest Access)" or . == "Netflix (Licensed)" or . == "Netflix (Originals)" or . == "TikTok (Web)";
     . as $cols | def rows($g): ([.[] | .results[$g][]?.service] | reduce .[] as $x ([]; if index($x) == null then .+[$x] else . end)) | map(. as $s | [$s, ($cols[] | ([.results[$g][]? | select(.service==$s) | (.ipv4 // .ipv6 // "N/A")][0] // "N/A") | if .=="" or .=="null" then "N/A" else . end)]);
     {popular:(rows("custom")|map(select(.[0]|(avail or ai)|not))),ai:(rows("custom")|map(select(.[0]|ai))),availability:(rows("custom")|map(select(.[0]|avail))),gaming:rows("gaming"),primary:rows("primary"),cdn:rows("cdn"),legend:([$summary[][] | .code]|unique|map(. as $cc | [$cc, ($summary[] | (map(.n)|add // 0) as $total | (map(select(.code==$cc).n)|add // 0) as $n | if $total==0 then "N/A" elif $n==0 then "—" else ((100*$n/$total|round|tostring)+"%") end)]))}' <<< "$data") || return 1
   # Preserve full service names and all returned values, expanding cells when needed.
@@ -3186,14 +3235,14 @@ print_combined() {
       s=$(jq -r '.[0]' <<< "$row"); line=$(dashboard_cell "$s" "$((name_width+2))" 97)
       for i in "${!labels[@]}"; do
         v=$(jq -r --argjson i "$((i+1))" '.[$i]' <<< "$row"); c=TABLE_VALUE
-        case "$v" in Auth|"HTTP OK") c='38;5;114';; Region|Denied|ISP) c='38;5;204';; Redirect|Limited|Challenge) c='38;5;221';; N/A|N/S|—) c=NULL;; Yes) v=✓; c='38;5;114'; [[ $s == 'Google Search Captcha' ]] && c=ERROR;; No) v=×; c='38;5;204'; [[ $s == 'Google Search Captcha' ]] && { v=✓; c='38;5;114'; };; *%) c='38;5;221'; [[ ${v%\%} -ge 50 ]] && c='38;5;114';; [A-Z][A-Z]) c='38;5;221'; [[ $v == "$(jq -r --argjson i "$i" '.[$i][0].code // ""' <<< "$summary")" ]] && c='38;5;114';; esac
+        case "$v" in Auth|"HTTP OK") c='38;5;114';; Region|Denied|ISP) c='38;5;204';; Redirect|Limited|Challenge) c='38;5;221';; N/A|N/S|—) c=NULL;; [A-Z][A-Z]\*) c='38;5;221';; Yes) v=✓; c='38;5;114'; [[ $s == 'Google Search Captcha' ]] && c=ERROR;; No) v=×; c='38;5;204'; [[ $s == 'Google Search Captcha' ]] && { v=✓; c='38;5;114'; };; *%) c='38;5;221'; [[ ${v%\%} -ge 50 ]] && c='38;5;114';; [A-Z][A-Z]) c='38;5;221'; [[ $v == "$(jq -r --argjson i "$i" '.[$i][0].code // ""' <<< "$summary")" ]] && c='38;5;114';; esac
         # Captcha Yes means a captcha was detected, not availability.
         [[ $s == 'Google Search Captcha' && $v == ✓ && $c == ERROR ]] && v=×
         case "$v" in "HTTP OK") v=HTTP;; Challenge) v=CF;; Redirect) v=Redir;; Limited) v=Limit;; Denied) v=Block;; Region) v=Geo;; esac
         # Record only final, visibly rendered service status tokens.
         # This also handles the reversed Google Captcha Yes/No semantics.
         if [[ "$group" != legend ]]; then
-          case "$v" in ✓|×|N/S|N/A)
+          case "$v" in [A-Z][A-Z]\*) seen_status["*"]=1;; ✓|×|N/S|N/A)
             seen_status["$v"]=1 ;;
           esac
         fi
@@ -3206,10 +3255,10 @@ print_combined() {
   # Compact, two-column status legend containing only displayed statuses.
   # Use shorter descriptions only when the dashboard width requires it.
   local statuses status_col status_desc_width status_code status_desc
-  local -a status_codes=('✓' '×' N/S N/A)
-  local -a status_colors=('38;5;114' '38;5;204' NULL NULL)
-  local -a status_full=('Reachable / clear' 'Unavailable / captcha' 'No IPv6 DNS' 'Unknown')
-  local -a status_short=('Reachable' 'Unavailable' 'No IPv6 DNS' 'Unknown')
+  local -a status_codes=('✓' '×' N/S N/A '*')
+  local -a status_colors=('38;5;114' '38;5;204' NULL NULL '38;5;221')
+  local -a status_full=('Reachable / clear' 'Unavailable / captcha' 'No IPv6 DNS' 'Unknown' 'Google fallback')
+  local -a status_short=('Reachable' 'Unavailable' 'No IPv6 DNS' 'Unknown' 'Google geo')
   local -a status_rows=() status_indices=()
   local status_index status_side status_pos status_half
   for status_index in "${!status_codes[@]}"; do
@@ -3341,5 +3390,5 @@ entrypoint() {
   if [[ -n ${SPINNER_LABEL_FILE:-} ]]; then spinner_stop; fi
   if [[ $JSON_OUTPUT == true ]]; then jq '{sources:.}' <<< "$data" | mask_json; else clear_interactive_screen; print_combined "$data"; fi
 }
-trap '[[ -z "$SPINNER_SERVICE_FILE" ]] || rm -f "$SPINNER_SERVICE_FILE"' EXIT
+trap '[[ -z "${PROBE_CACHE_DIR:-}" ]] || rm -rf -- "$PROBE_CACHE_DIR"; [[ -z "$SPINNER_SERVICE_FILE" ]] || rm -f "$SPINNER_SERVICE_FILE"' EXIT
 entrypoint "$@"
