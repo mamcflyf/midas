@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-SCRIPT_VERSION="2.5.11"
+SCRIPT_VERSION="2.5.15"
 
 DEPENDENCIES=("jq" "curl" "util-linux")
 USER_AGENT="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36"
@@ -1034,7 +1034,7 @@ spinner_start() {
       if [[ -n ${SPINNER_IP_FILE:-} && -f $SPINNER_IP_FILE ]]; then
         progress_ip=$(cat "$SPINNER_IP_FILE" 2>/dev/null)
       fi
-      line="${frames[i]} Checking${progress_label:+ $progress_label}${progress_ip:+ $progress_ip}: $current_service"
+      line=" ${frames[i]} Checking${progress_label:+ $progress_label}${progress_ip:+ $progress_ip}: $current_service"
       printf '\r\033[2K%s' "$(color HEADER "${line:0:cols-1}")" >&2
       i=$(( (i+1) % ${#frames[@]} ))
       sleep 0.12
@@ -2031,6 +2031,16 @@ ai_http_classify_response() {
     printf Region; return
   fi
   if [[ "$mode" == api ]]; then
+    # Gemini returns this identical structured denial from multiple regions
+    # without credentials. It demonstrates transport access, but not permission
+    # to use the API. Do not retry it as though it were a browser challenge.
+    if [[ "$status" == 403 ]] &&
+       jq -e '.error.status == "PERMISSION_DENIED" and any(.error.details[]?;
+         .["@type"] == "type.googleapis.com/google.rpc.ErrorInfo" and
+         .reason == "ACCESS_DENIED" and .domain == "googleapis.com" and
+         .metadata.service == "generativelanguage.googleapis.com")' >/dev/null 2>&1 <<< "$body"; then
+      printf AccessUnknown; return
+    fi
     if ai_auth_response "$status" "$body"; then printf Auth; return; fi
     if [[ $status == 2?? ]]; then
       if jq -e 'if type == "array" then true elif type == "object" then ((.data | type) == "array" or (.models | type) == "array") and (.error == null) else false end' >/dev/null 2>&1 <<< "$body"; then
@@ -2064,7 +2074,7 @@ ai_http_probe() {
     result=$(ai_http_classify_response "$response" "$mode")
   else result=N/A; fi
   case "$result" in
-    'HTTP OK'|Auth|Region) ;;
+    'HTTP OK'|Auth|Region|AccessUnknown) ;;
     *) if response=$(ai_browser_request "${args[@]}" "$url" $SELECTED_DOH_URL); then
          result=$(ai_http_classify_response "$response" "$mode")
        fi;;
@@ -2379,13 +2389,25 @@ reddit_web_classify() {
         $lower == *'you have been blocked'* ]]; then
     printf No; return
   fi
-  # The guest path must not force authentication/consent, and a 2xx error
-  # or challenge page is not proof of public content.
+  # Reddit's JS interstitial can respond 200 with a normal Reddit title.
+  # Detect it independently of Cloudflare and never treat it as a feed.
+  if [[ $lower == *'requestsubmit('* &&
+        ( $lower == *'nameditem("solution")'* || $lower == *"nameditem('solution')"* ||
+          $lower == *'name="solution"'* || $lower == *"name='solution'"* ) ]]; then
+    printf N/A; return
+  fi
+  # A forced login is evidence against guest access to this particular page.
   if [[ "$status" == 2?? ]] &&
-     [[ ! $final =~ ^https://(www\.|old\.|new\.)?reddit\.com/(login|register|account/login|auth|consent)([/?#]|$) ]] &&
+     [[ $final =~ ^https://(www\.|old\.|new\.)?reddit\.com/(login|register|account/login|auth)([/?#]|$) ]]; then
+    printf No; return
+  fi
+  # A bare title or app shell is insufficient. Require actual post/feed markup.
+  # Consent redirects and challenge/error pages are inconclusive.
+  if [[ "$status" == 2?? ]] &&
+     [[ ! $final =~ ^https://(www\.|old\.|new\.)?reddit\.com/consent([/?#]|$) ]] &&
      [[ $lower != *'cf_chl_opt'* && $lower != *'just a moment'* ]] &&
-     [[ $lower == *'<shreddit-app'* || $lower == *'<shreddit-post'* ||
-        $lower == *'id="sitetable"'* ]]; then
+     { [[ $lower =~ '<shreddit-post'([[:space:]]|'>') ]] ||
+       [[ $lower == *'id="sitetable"'* && $lower == *'data-fullname="t3_'* ]]; }; then
     printf Yes
   else
     printf N/A
@@ -2403,11 +2425,11 @@ reddit_web_probe() {
     -w '\n%{http_code}\n%{url_effective}\nCF-Mitigated:%header{cf-mitigated}')
   [[ -z "$PROXY_ADDR" ]] || browser_args+=(--proxy "socks5h://$PROXY_ADDR")
   [[ -z "$INTERFACE_NAME" ]] || browser_args+=(--interface "$INTERFACE_NAME")
-  if response=$(request_curl "${args[@]}" https://www.reddit.com/ $SELECTED_DOH_URL); then
+  if response=$(request_curl "${args[@]}" https://www.reddit.com/r/linux/ $SELECTED_DOH_URL); then
     result=$(reddit_web_classify "$response")
   fi
   if [[ "$result" != Yes ]]; then
-    if response=$(ai_browser_request "${browser_args[@]}" https://www.reddit.com/ $SELECTED_DOH_URL); then
+    if response=$(ai_browser_request "${browser_args[@]}" https://www.reddit.com/r/linux/ $SELECTED_DOH_URL); then
       browser_result=$(reddit_web_classify "$response")
       # A browser challenge is inconclusive, not proof of region blocking.
       result=$browser_result
@@ -3036,7 +3058,7 @@ collect_column() (
   # Empty binding means the native family is unavailable. Do not query via default route.
   if [[ -n "$addr" ]]; then get_external_ip; fi
   if [[ -n ${SPINNER_IP_FILE:-} ]]; then
-    printf "%s" "$(mask_text "${EXTERNAL_IPV4:-$EXTERNAL_IPV6}")" > "$SPINNER_IP_FILE"
+    printf "%s" "${EXTERNAL_IPV4:-$EXTERNAL_IPV6}" > "$SPINNER_IP_FILE"
   fi
   if [[ -n "$EXTERNAL_IPV4$EXTERNAL_IPV6" ]]; then
     get_asn
@@ -3231,7 +3253,7 @@ collect_with_progress() (
     : > "$SPINNER_IP_FILE"
     printf '%s' "$label" > "$SPINNER_LABEL_FILE"
     if [[ $label == IPv4* ]]; then
-      printf '%s' "$(mask_text "$addr")" > "$SPINNER_IP_FILE"
+      printf '%s' "$addr" > "$SPINNER_IP_FILE"
     fi
   fi
   collect_column "$label" "$addr" "$family" "$mode"
