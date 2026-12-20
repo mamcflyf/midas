@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-readonly MOTD_VERSION="1.3.4"
+readonly MOTD_VERSION="1.3.5"
 readonly SCRIPT_NAME="$(basename "$0")"
 readonly CONFIG_FILE="/etc/dist-motd.conf"
 readonly MOTD_SCRIPT="/etc/update-motd.d/00-dist-motd"
@@ -679,37 +679,58 @@ show_system_info() {
 
 }
 
+is_tunnel_iface() {
+    case "${1,,}" in
+        warp|warp-*|cloudflarewarp|wgcf|vps-psiphon|psiphon*|wg[0-9]*|tun[0-9]*|tap[0-9]*|tailscale*|docker*|br-*|veth*|lo) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+native_interfaces() {
+    local family="$1" iface
+    while IFS= read -r iface; do
+        [[ -n "$iface" ]] && ! is_tunnel_iface "$iface" && printf '%s\n' "$iface"
+    done < <(ip -o "-$family" route show table main default 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="dev" && !seen[$(i+1)]++) print $(i+1)}')
+    return 0
+}
+iface_addresses() {
+    ip -o "-$1" addr show dev "$2" scope global 2>/dev/null |
+        awk '$0 !~ / tentative | dadfailed | deprecated / {split($4,a,"/"); if(!seen[a[1]]++) print a[1]}'
+}
+find_tunnel_iface() {
+    local kind="$1" iface
+    while IFS= read -r iface; do
+        case "$kind:${iface,,}" in
+            psiphon:vps-psiphon|psiphon:psiphon*|warp:warp|warp:warp-*|warp:cloudflarewarp|warp:wgcf)
+                printf '%s\n' "$iface"; return 0 ;;
+        esac
+    done < <(ip -o link show 2>/dev/null | awk -F ': ' '{print $2}' | cut -d@ -f1)
+    return 1
+}
+
 show_network_details() {
     echo -e "\n${COLOR_TITLE}• Network${RESET}"
-    if [[ "${SHOW_HOSTING:-true}" == "true" ]]; then
-        show_hosting_info
-    fi
-
-    # Show each distinct global address, including secondary addresses.
-    # Never display loopback, link-local or private IPv4 as external.
-    local family address count label
+    if [[ "${SHOW_HOSTING:-true}" == "true" ]]; then show_hosting_info; fi
+    local family address count iface
     for family in 4 6; do
         count=0
-        label="IPv${family}:"
-        printf "${COLOR_LABEL}%-22s${RESET}" "$label"
-        if command -v ip >/dev/null 2>&1; then
-            while IFS= read -r address; do
-                [[ -n "$address" ]] || continue
-                if [[ "$family" == 4 ]]; then
-                    case "$address" in
-                        10.*|127.*|192.168.*|169.254.*|0.*) continue ;;
-                        172.*) if [[ "$address" =~ ^172\.(1[6-9]|2[0-9]|3[01])\. ]]; then continue; fi ;;
-                        100.*) if [[ "$address" =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\. ]]; then continue; fi ;;
-                    esac
-                fi
-                if (( count > 0 )); then printf "${COLOR_LABEL} | ${RESET}"; fi
-                printf "${COLOR_YELLOW}%s${RESET}" "$address"
-                count=$((count + 1))
-            done < <(ip -o -"$family" addr show scope global 2>/dev/null | awk '{split($4,a,"/"); print a[1]}' | awk '!seen[$0]++')
-        fi
-        if (( count == 0 )); then
-            printf "${COLOR_YELLOW}%s${RESET}" "N/A"
-        fi
+        printf "${COLOR_LABEL}%-22s${RESET}" "IPv${family}:"
+        while IFS= read -r address; do
+            [[ -n "$address" ]] || continue
+            if [[ "$family" == 4 ]]; then
+                case "$address" in
+                    10.*|127.*|192.168.*|169.254.*|0.*) continue ;;
+                    172.*) [[ "$address" =~ ^172\.(1[6-9]|2[0-9]|3[01])\. ]] && continue ;;
+                    100.*) [[ "$address" =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\. ]] && continue ;;
+                esac
+            else
+                # Only global-unicast IPv6 addresses, never ULA/link-local.
+                [[ "${address,,}" =~ ^[23][0-9a-f]{0,3}: ]] || continue
+            fi
+            (( count == 0 )) || printf "${COLOR_LABEL} | ${RESET}"
+            printf "${COLOR_YELLOW}%s${RESET}" "$address"
+            count=$((count+1))
+        done < <(while IFS= read -r iface; do iface_addresses "$family" "$iface"; done < <({ native_interfaces 4; native_interfaces 6; } | awk '!seen[$0]++') | awk '!seen[$0]++')
+        (( count != 0 )) || printf "${COLOR_YELLOW}N/A${RESET}"
         printf '\n'
     done
     show_network_info
@@ -911,7 +932,8 @@ show_network_info() {
     if [[ "${SHOW_NET}" = "true" ]] && [[ -x "${IP}" ]]; then
         
         local net_iface
-        net_iface=$(safe_cmd "${IP}" route get 8.8.8.8 2>/dev/null | "${AWK}" '{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')
+        net_iface=$(native_interfaces 4 | head -n1)
+        [[ -n "$net_iface" ]] || net_iface=$(native_interfaces 6 | head -n1)
         
         if [[ -n "${net_iface}" ]] && [[ -f "/sys/class/net/${net_iface}/statistics/rx_bytes" ]]; then
             local rx_bytes tx_bytes
@@ -1275,10 +1297,17 @@ show_health() {
     printf '%b%-22s%b%s%b / %b%s%b\n' "$COLOR_LABEL" 'Steal / I/O wait:' "$steal_color" "$steal" "$COLOR_VALUE" "$wait_color" "$wait" "$RESET"
     [[ "$HEALTH_DISK" == N/A ]] || health_row 'Disk latency:' "$HEALTH_DISK" ' ms' 20
 }
+probe_native_family() {
+    local family="$1" iface="$2" url
+    [[ -n "$iface" ]] || return 1
+    if [[ "$family" == 4 ]]; then url=https://1.1.1.1/cdn-cgi/trace
+    else url='https://[2606:4700:4700::1111]/cdn-cgi/trace'; fi
+    timeout 3s curl -q --noproxy '*' "-$family" --interface "$iface" -fsS --connect-timeout 2 --max-time 3 "$url" >/dev/null 2>&1
+}
 probe_connectivity() {
-    local v4 v6 dns p1 p2 p3
-    (timeout 3s curl --noproxy '*' -4 -fsS --connect-timeout 2 --max-time 3 https://1.1.1.1/cdn-cgi/trace >/dev/null 2>&1) & p1=$!
-    (timeout 3s curl --noproxy '*' -6 -fsS --connect-timeout 2 --max-time 3 'https://[2606:4700:4700::1111]/cdn-cgi/trace' >/dev/null 2>&1) & p2=$!
+    local iface4="$1" iface6="$2" v4 v6 dns p1 p2 p3
+    probe_native_family 4 "$iface4" & p1=$!
+    probe_native_family 6 "$iface6" & p2=$!
     (timeout 3s getent ahosts example.com >/dev/null 2>&1) & p3=$!
     wait "$p1" && v4=ok || v4=unknown
     wait "$p2" && v6=ok || v6=unknown
@@ -1287,32 +1316,92 @@ probe_connectivity() {
 }
 status_dot() {
     local color="$COLOR_YELLOW"
-    [[ "$2" == ok ]] && color="$COLOR_GREEN"
+    case "$2" in ok) color="$COLOR_GREEN";; down) color="$COLOR_RED";; esac
     printf '%b●%b %b%s%b' "$color" "$RESET" "$COLOR_VALUE" "$1" "$RESET"
+}
+probe_exit_ip() {
+    local family="$1" source="$2" proxy="${3:-}" ipaddr
+    local -a args=()
+    if [[ -n "$proxy" ]]; then args=(--noproxy '' --proxy "socks5h://$proxy")
+    elif [[ -n "$source" ]]; then args=(--noproxy '*' --interface "$source")
+    else printf 'N/A'; return 0; fi
+    ipaddr=$(timeout 5s curl -q "-$family" -fsS --connect-timeout 3 --max-time 5 "${args[@]}" https://api64.ipify.org 2>/dev/null) || ipaddr=""
+    if [[ "$family" == 4 && "$ipaddr" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] ||
+       [[ "$family" == 6 && "$ipaddr" =~ ^[0-9a-fA-F:]+$ && "$ipaddr" == *:* ]]; then
+        printf '%s' "$ipaddr"
+    else printf 'N/A'; fi
+}
+legacy_psiphon_proxy() {
+    local proxy
+    proxy=$(ss -H -lntp 2>/dev/null | awk '/"psiphon"/ && $4 ~ /:1080$/ {print $4; exit}')
+    [[ "$proxy" != 0.0.0.0:1080 ]] || proxy=127.0.0.1:1080
+    if [[ -z "$proxy" && -x "$DOCKER" ]] &&
+       [[ $(timeout 2s "$DOCKER" inspect -f '{{.State.Running}}' vps-psiphon 2>/dev/null) == true ]]; then
+        proxy=172.17.0.1:1080
+    fi
+    printf '%s' "$proxy"
 }
 show_connectivity() {
     [[ ${SHOW_CONNECTIVITY:-true} == true ]] || return 0
-    local v4 v6 dns warp="" psiphon="" iface state
-    read -r v4 v6 dns <<< "$(cached_value connectivity-v1 300 probe_connectivity)"
+    local iface4 iface6 v4 v6 dns key warp psi proxy="" name iface source4 source6 value state
+    local -a names=() sources4=() sources6=() proxies=() pids=() exits4=() exits6=()
+    iface4=$(native_interfaces 4 | head -n1)
+    iface6=$(native_interfaces 6 | head -n1)
+    key=$(printf '%s|%s' "$iface4" "$iface6" | cksum | awk '{print $1}')
+    read -r v4 v6 dns <<< "$(cached_value "connectivity-v2-$key" 300 probe_connectivity "$iface4" "$iface6")"
+    [[ -n "$iface4" ]] || v4=down
+    [[ -n "$iface6" ]] || v6=down
     printf '%b%-22s%b' "$COLOR_LABEL" 'Internet:' "$RESET"
-    status_dot IPv4 "$v4"; printf '  '; status_dot IPv6 "$v6"; printf '  '; status_dot DNS "$dns"; printf '\n'
-    while read -r iface; do
-        [[ "$iface" == warp || "$iface" == warp-* || "$iface" == CloudflareWARP ]] || continue
-        warp=unknown
-        if ip link show dev "$iface" 2>/dev/null | grep -Eq '<([^>]*,)?UP(,|>)'; then warp=ok; break; fi
-    done < <(ip -o link show 2>/dev/null | awk -F ': ' '{print $2}' | cut -d@ -f1)
-    if [[ -x "$DOCKER" ]]; then
-        state=$(timeout 2s "$DOCKER" ps -a --format '{{.Names}} {{.State}}' 2>/dev/null | awk 'tolower($1) ~ /psiphon/ {found=1;if($2=="running") running=1} END {if(running) print "ok";else if(found) print "unknown"}')
-        psiphon="$state"
-    fi
-    if [[ -n "$warp$psiphon" ]]; then
-        printf '%b%-22s%b' "$COLOR_LABEL" 'Tunnels (local):' "$RESET"
-        [[ -z "$warp" ]] || status_dot WARP "$warp"
-        [[ -z "$warp" || -z "$psiphon" ]] || printf '  '
-        [[ -z "$psiphon" ]] || status_dot Psiphon "$psiphon"
-        printf '\n'
-    fi
+    status_dot IPv4 "${v4:-unknown}"; printf '  '; status_dot IPv6 "${v6:-unknown}"; printf '  '; status_dot DNS "${dns:-unknown}"; printf '\n'
+    warp=$(find_tunnel_iface warp) || warp=""
+    psi=$(find_tunnel_iface psiphon) || psi=""
+    [[ -n "$psi" ]] || proxy=$(legacy_psiphon_proxy)
+    for name in WARP Psiphon; do
+        iface="$warp"; [[ "$name" != Psiphon ]] || iface="$psi"
+        source4=""; source6=""
+        if [[ -n "$iface" ]]; then
+            source4=$(iface_addresses 4 "$iface" | head -n1)
+            source6=$(iface_addresses 6 "$iface" | head -n1)
+            if [[ "$name" == WARP ]]; then
+                [[ -z "$source4" ]] || source4="$iface"
+                [[ -z "$source6" ]] || source6="$iface"
+            fi
+        elif [[ "$name" != Psiphon || -z "$proxy" ]]; then continue; fi
+        names+=("$name"); sources4+=("$source4"); sources6+=("$source6")
+        if [[ "$name" == Psiphon && -z "$iface" ]]; then proxies+=("$proxy"); else proxies+=(""); fi
+    done
+    (( ${#names[@]} )) || return 0
+    local tmp i family src
+    tmp=$(mktemp -d) || return 0
+    # Probe all tunnel families in parallel. Cache briefly, keyed by source/proxy.
+    for i in "${!names[@]}"; do
+        for family in 4 6; do
+            if [[ "$family" == 4 ]]; then src="${sources4[i]}"; else src="${sources6[i]}"; fi
+            local use_proxy="${proxies[i]}"
+            [[ "$family" == 4 ]] || use_proxy=""
+            key=$(printf '%s|%s|%s|%s' "${names[i]}" "$family" "$src" "$use_proxy" | cksum | awk '{print $1}')
+            (cached_value "tunnel-exit-v1-$key" 60 probe_exit_ip "$family" "$src" "$use_proxy" > "$tmp/$i-$family") & pids+=("$!")
+        done
+    done
+    for i in "${pids[@]}"; do wait "$i" || :; done
+    printf '%b%-22s%b' "$COLOR_LABEL" 'Tunnels:' "$RESET"
+    for i in "${!names[@]}"; do
+        exits4[i]=$(cat "$tmp/$i-4" 2>/dev/null); exits6[i]=$(cat "$tmp/$i-6" 2>/dev/null)
+        state=down
+        [[ "${exits4[i]:-N/A}" == N/A && "${exits6[i]:-N/A}" == N/A ]] || state=ok
+        ((i==0)) || printf '  '
+        status_dot "${names[i]}" "$state"
+    done
+    printf '\n'
+    for i in "${!names[@]}"; do
+        printf '%b%-22s%b%s%b\n' "$COLOR_LABEL" "${names[i]} IPv4:" "$COLOR_VALUE" "${exits4[i]:-N/A}" "$RESET"
+        # SOCKS5 legacy mode has no independently verified IPv6 column.
+        [[ -z "${proxies[i]}" ]] || continue
+        printf '%b%-22s%b%s%b\n' "$COLOR_LABEL" "${names[i]} IPv6:" "$COLOR_VALUE" "${exits6[i]:-N/A}" "$RESET"
+    done
+    rm -rf -- "$tmp"
 }
+
 show_attention() {
     [[ ${SHOW_ATTENTION:-true} == true ]] || return 0
     local disk msg color unit event name detail
