@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-SCRIPT_VERSION="2.6.3"
+SCRIPT_VERSION="2.6.5"
 HEADER_WIDTH=103
 
 DEPENDENCIES=("jq" "curl" "util-linux")
@@ -3136,22 +3136,47 @@ dashboard_panel() {
   done
   color '38;5;103' "╰$(dashboard_repeat '─' "$((width-2))")╯"; printf '\n'
 }
-dashboard_pair() {
-  local -a a b; local i n x y blank
-  if [[ -z $1 || -z $2 ]]; then printf '%s\n' "${1:-$2}"; return; fi
-  if (( dash_cols < dash_width*2+2 )); then printf '%s\n%s\n' "$1" "$2"; return; fi
-  mapfile -t a <<< "$1"; mapfile -t b <<< "$2"
-  blank="$(color '38;5;103' '│')$(printf '%*s' "$((dash_width-2))" '')$(color '38;5;103' '│')"
-  n=${#a[@]}; ((${#b[@]}>n)) && n=${#b[@]}
-  for ((i=0;i<n;i++)); do
-    if ((i<${#a[@]}-1)); then x=${a[i]}; elif ((i==n-1)); then x=${a[${#a[@]}-1]}; else x=$blank; fi
-    if [[ "${3:-}" == compact-right ]]; then
-      # Keep the right panel's natural height without shifting the next pair.
-      if ((i<${#b[@]})); then y=${b[i]}; else y=""; fi
-    elif ((i<${#b[@]}-1)); then y=${b[i]}; elif ((i==n-1)); then y=${b[${#b[@]}-1]}; else y=$blank; fi
-    printf '%s  %s\n' "$x" "$y"
+# Join only real panels. Each column keeps its own natural height.
+dashboard_stack() {
+  local panel first=true
+  for panel in "$@"; do
+    [[ -n "$panel" ]] || continue
+    if [[ "$first" == true ]]; then first=false; else printf '\n'; fi
+    printf '%s' "$panel"
   done
 }
+dashboard_columns() {
+  local -a left right
+  local i n x y blank border_blank
+  local align_bottom="${3:-false}"
+  if [[ -z "$1" || -z "$2" ]]; then printf '%s\n' "${1:-$2}"; return; fi
+  mapfile -t left <<< "$1"
+  mapfile -t right <<< "$2"
+  printf -v blank '%*s' "$dash_width" ''
+  border_blank="$(color '38;5;103' '│')$(printf '%*s' "$((dash_width-2))" '')$(color '38;5;103' '│')"
+  n=${#left[@]}; ((${#right[@]}>n)) && n=${#right[@]}
+  for ((i=0;i<n;i++)); do
+    if [[ "$align_bottom" == true ]]; then
+      # Keep every earlier panel at its natural height. Add only the minimum
+      # required padding inside the shorter final Status Codes / Legend panel.
+      if ((i==n-1)); then x=${left[${#left[@]}-1]}; y=${right[${#right[@]}-1]}
+      else
+        if ((i<${#left[@]}-1)); then x=${left[i]}; else x=$border_blank; fi
+        if ((i<${#right[@]}-1)); then y=${right[i]}; else y=$border_blank; fi
+      fi
+      printf '%s  %s\n' "$x" "$y"
+    else
+      if ((i<${#left[@]})); then x=${left[i]}; else x=$blank; fi
+      if ((i<${#right[@]})); then
+        y=${right[i]}
+        printf '%s  %s\n' "$x" "$y"
+      else
+        printf '%s\n' "$x"
+      fi
+    fi
+  done
+}
+
 dashboard_center() {
   local v="$1" w="$2" c="$3" l r
   l=$(((w-${#v})/2)); r=$((w-${#v}-l))
@@ -3265,9 +3290,21 @@ print_combined() {
   statuses=""
   (( ${#status_rows[@]} == 0 )) || statuses=$(dashboard_panel 'Status Codes' "$dash_width" "${status_rows[@]}")
   if [[ $GROUPS_TO_SHOW == all ]]; then
-    dashboard_pair "${panels[popular]:-}${panels[popular]:+$'\n'}${panels[availability]:-}" "${panels[ai]:-}" compact-right
-    dashboard_pair "${panels[gaming]:-}${panels[gaming]:+$'\n'}${panels[cdn]:-}" "${panels[primary]:-}"
-    dashboard_pair "$statuses" "${panels[legend]:-}"
+    if ((dash_cols >= dash_width*2+2)); then
+      local left_column right_column
+      left_column=$(dashboard_stack "${panels[popular]:-}" "${panels[availability]:-}" "${panels[gaming]:-}" "${panels[cdn]:-}" "$statuses")
+      right_column=$(dashboard_stack "${panels[ai]:-}" "${panels[primary]:-}" "${panels[legend]:-}")
+      local align_bottom=false
+      [[ -z "$statuses" || -z ${panels[legend]:-} ]] || align_bottom=true
+      dashboard_columns "$left_column" "$right_column" "$align_bottom"
+    else
+      # Preserve the previous reading order in a one-column terminal.
+      for group in popular availability ai gaming cdn primary; do
+        [[ -z ${panels[$group]:-} ]] || printf '%s\n' "${panels[$group]}"
+      done
+      [[ -z "$statuses" ]] || printf '%s\n' "$statuses"
+      [[ -z ${panels[legend]:-} ]] || printf '%s\n' "${panels[legend]}"
+    fi
   else
     for group in "${keys[@]}"; do [[ -z ${panels[$group]:-} ]] || printf '%s\n' "${panels[$group]}"; done
     [[ -z "$statuses" ]] || printf '%s\n' "$statuses"
