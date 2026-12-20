@@ -1953,26 +1953,114 @@ lookup_twitch() {
   process_json "$response" ".[0].data.requestInfo.countryCode"
 }
 
-# Unauthenticated HTTP probes: reachability is not account/model availability.
+# Cloudflare challenge is distinct from a generic HTTP denial. The header
+# is definitive; body markers are a fallback for older curl versions.
+ai_cf_challenge() {
+  local status="$1" body="$2" mitigated="${3:-}"
+  local lower=${body,,}
+  [[ ${mitigated,,} =~ ^[[:space:]]*challenge[[:space:]]*$ ]] && return 0
+  [[ $status =~ ^(403|429|503)$ && $lower =~ (cf_chl_opt|_cf_chl|just\ a\ moment|cf-browser-verification|enable\ javascript\ and\ cookies\ to\ continue) ]]
+}
+
+# Browser-profile transport is optional and never installs dependencies.
+# Preserve the exact curl family, binding, proxy and DNS arguments.
+ai_browser_request() {
+  local arg skip=0 bypass='*' response
+  local -a browser_args=()
+  for arg in "$@"; do
+    if ((skip)); then skip=0; continue; fi
+    case "$arg" in
+      -A|--user-agent) skip=1;; # Let the browser profile supply its own UA.
+      *) browser_args+=("$arg");;
+    esac
+  done
+  [[ -z "$PROXY_ADDR" ]] || bypass=''
+  if command -v curl-impersonate >/dev/null 2>&1; then
+    if response=$(command curl-impersonate -q --impersonate chrome152 --noproxy "$bypass" "${browser_args[@]}" 2>/dev/null); then
+      printf '%s' "$response"; return 0
+    fi
+  fi
+  # The host network namespace is required for source-IP/policy routing.
+  # Never pull an image, mount host files or request privileged mode.
+  command -v docker >/dev/null 2>&1 || return 1
+  timeout "$((CURL_TIMEOUT + 15))s" docker run --rm --pull=never --network host \
+    --entrypoint curl-impersonate lexiforest/curl-impersonate:v2.4.2 \
+    -q --impersonate chrome152 --noproxy "$bypass" "${browser_args[@]}" 2>/dev/null
+}
+
+# These results describe the endpoint, not model/account/billing permissions.
+ai_result_simple() {
+  case "$1" in
+    Yes|'HTTP OK'|Auth) printf Yes;;
+    No|Region|ISP) printf No;;
+    *) printf N/A;;
+  esac
+}
+
+# Recognise a structured authentication error, not arbitrary 401 HTML.
+ai_auth_response() {
+  local status="$1" body="$2"
+  [[ $status == 401 || $status == 400 || $status == 403 || $status == 2?? ]] || return 1
+  jq -e 'type == "object" and (has("error") or has("message") or has("detail") or has("code") or has("base_resp") or has("error_description"))' >/dev/null 2>&1 <<< "$body" || return 1
+  grep -Eiq 'api[ _-]?key|authentication|unauthori[sz]ed|unauthenticated|authorization|authorisation|credential|access token|invalid token|missing token|not authenticated|unregistered callers|invalid auth|x-api-key|no auth|invalid_api_key' <<< "$body"
+}
+
+# Classify an actual response before mapping to the compact status symbols.
+ai_http_classify_response() {
+  local response="$1" mode="$2" status body mitigated=''
+  if [[ ${response##*$'\n'} == CF-Mitigated:* ]]; then
+    mitigated=${response##*$'\n'}; mitigated=${mitigated#CF-Mitigated:}
+    response=${response%$'\n'*}
+  fi
+  status=${response##*$'\n'}; body=${response%$'\n'*}
+  if ai_cf_challenge "$status" "$body" "$mitigated"; then
+    printf Challenge; return
+  fi
+  if { [[ $status == 403 || $status == 400 || $status == 451 ]] ||
+       { [[ "$mode" == api && $status == 2?? ]] && jq -e 'type == "object" and (has("error") or has("message") or has("base_resp"))' >/dev/null 2>&1 <<< "$body"; }; } &&
+     grep -Eiq 'unsupported_country(_region_territory)?|country_not_supported|region_not_supported|unsupported (country|region)|not available in your (country|region)|user location is not supported|country, region, or territory not supported' <<< "$body"; then
+    printf Region; return
+  fi
+  if [[ "$mode" == api ]]; then
+    if ai_auth_response "$status" "$body"; then printf Auth; return; fi
+    if [[ $status == 2?? ]]; then
+      if jq -e 'if type == "array" then true elif type == "object" then ((.data | type) == "array" or (.models | type) == "array") and (.error == null) else false end' >/dev/null 2>&1 <<< "$body"; then
+        printf 'HTTP OK'
+      else printf N/A; fi
+      return
+    fi
+  elif [[ $status == 2?? ]]; then
+    # A challenge page can occasionally carry a successful transport code.
+    if grep -Eiq '<title>[[:space:]]*Just a moment|cf_chl_opt|cf-browser-verification' <<< "$body"; then
+      printf Challenge
+    else printf 'HTTP OK'; fi
+    return
+  fi
+  case "$status" in
+    3??) printf Redirect;;
+    403|451) printf Denied;;
+    429) printf Limited;;
+    *) printf N/A;;
+  esac
+}
+
+# All AI web/API probes are keyless. Only retry inconclusive results once.
 ai_http_probe() {
-  local family="$1" url="$2" mode="$3" response status body
-  local -a args=(--silent --compressed --connect-timeout "$CURL_TIMEOUT" --max-time "$CURL_TIMEOUT" "-$family" -A "$USER_AGENT" -w '\n%{http_code}')
+  local family="$1" url="$2" mode="$3" response result
+  local -a args=(--silent --compressed --connect-timeout "$CURL_TIMEOUT" --max-time "$CURL_TIMEOUT" "-$family" -A "$USER_AGENT" -w '\n%{http_code}\nCF-Mitigated:%header{cf-mitigated}')
   [[ -z "$PROXY_ADDR" ]] || args+=(--proxy "socks5h://$PROXY_ADDR")
   [[ -z "$INTERFACE_NAME" ]] || args+=(--interface "$INTERFACE_NAME")
   [[ $url != https://api.anthropic.com/* ]] || args+=(-H 'anthropic-version: 2023-06-01')
-  response=$(request_curl "${args[@]}" "$url" $SELECTED_DOH_URL) || { printf 'N/A'; return; }
-  status=${response##*$'\n'}; body=${response%$'\n'*}
-  if [[ $status == 403 || $status == 400 || $status == 451 ]] && grep -Eiq 'unsupported_country_region_territory|country_not_supported|region_not_supported|unsupported (country|region)|not available in your (country|region)' <<< "$body"; then
-    printf 'Region'; return
-  fi
-  case "$status" in
-    2??) printf 'HTTP OK';;
-    401) [[ $mode == api ]] && printf 'Auth' || printf 'N/A';;
-    3??) printf 'Redirect';;
-    403|451) printf 'Denied';;
-    429) printf 'Limited';;
-    *) printf 'N/A';;
+  if response=$(request_curl "${args[@]}" "$url" $SELECTED_DOH_URL); then
+    result=$(ai_http_classify_response "$response" "$mode")
+  else result=N/A; fi
+  case "$result" in
+    'HTTP OK'|Auth|Region) ;;
+    *) if response=$(ai_browser_request "${args[@]}" "$url" $SELECTED_DOH_URL); then
+         result=$(ai_http_classify_response "$response" "$mode")
+       fi;;
   esac
+  ai_result_simple "$result"
 }
 # MIT License
 # 
@@ -1997,9 +2085,9 @@ ai_http_probe() {
 # SOFTWARE.
 # Adapted from GeoCheck internal/access/checks.go (MIT).
 geo_ai_classify() {
-  local kind="$1" status="$2" final="$3" body="$4" lower region host path
+  local kind="$1" status="$2" final="$3" body="$4" mitigated="${5:-}" lower region host path
   lower=${body,,}
-  if [[ $status =~ ^(403|429|503)$ && $lower =~ (cf_chl_opt|_cf_chl|just\ a\ moment|cf-browser-verification|enable\ javascript\ and\ cookies\ to\ continue) ]]; then printf Challenge; return; fi
+  if ai_cf_challenge "$status" "$body" "$mitigated"; then printf Challenge; return; fi
   case "$kind" in
     chatgpt_web)
       if [[ $lower == *unsupported_country* ]]; then printf Region; elif [[ $status == 2?? ]]; then printf Yes; else printf N/A; fi;;
@@ -2011,7 +2099,7 @@ geo_ai_classify() {
       elif [[ $lower == *unsupported_country* || $lower == *unsupported_region* || $lower == *country_not_supported* || $lower == *'not available in your country or region'* ]]; then
         printf Region
       elif [[ $lower == *'been blocked'* ]]; then
-        printf Denied
+        printf No
       elif [[ $status == 2?? && $final =~ ^https://(ios|android)\.chat\.openai\.com/ ]] &&
            jq -e 'type == "object" and .status == "normal" and (.error == null)' >/dev/null 2>&1 <<< "$body"; then
         printf Yes
@@ -2038,8 +2126,8 @@ geo_ai_classify() {
   esac
 }
 geo_ai_probe() {
-  local family="$1" kind="$2" platform="${3:-ios}" url response status final body
-  local -a args=(--silent --compressed --location --max-redirs 10 --proto-redir '=https' --connect-timeout "$CURL_TIMEOUT" --max-time "$CURL_TIMEOUT" "-$family" -A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36' -w '\n%{http_code}\n%{url_effective}')
+  local family="$1" kind="$2" platform="${3:-ios}" url response result
+  local -a args=(--silent --compressed --location --max-redirs 10 --proto-redir '=https' --connect-timeout "$CURL_TIMEOUT" --max-time "$CURL_TIMEOUT" "-$family" -A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36' -w '\n%{http_code}\n%{url_effective}\nCF-Mitigated:%header{cf-mitigated}')
   case "$kind" in
     chatgpt_web) url=https://api.openai.com/compliance/cookie_requirements;;
     chatgpt_app)
@@ -2053,30 +2141,47 @@ geo_ai_probe() {
   case "$kind" in gemini|notebooklm|claude) args+=(-H 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' -H 'Accept-Language: en-US,en;q=0.9');; esac
   [[ -z "$PROXY_ADDR" ]] || args+=(--proxy "socks5h://$PROXY_ADDR")
   [[ -z "$INTERFACE_NAME" ]] || args+=(--interface "$INTERFACE_NAME")
-  response=$(request_curl "${args[@]}" "$url" $SELECTED_DOH_URL) || { printf N/A; return; }
-  final=${response##*$'\n'}; response=${response%$'\n'*}; status=${response##*$'\n'}; body=${response%$'\n'*}
-  geo_ai_classify "$kind" "$status" "$final" "$body"
+  if response=$(request_curl "${args[@]}" "$url" $SELECTED_DOH_URL); then
+    result=$(geo_ai_classify_response "$kind" "$response")
+  else result=N/A; fi
+  # App availability still uses its mobile endpoint and JSON status.
+  if [[ "$kind" != chatgpt_app ]]; then
+    case "$result" in
+      Yes|Region|No) ;;
+      *) if response=$(ai_browser_request "${args[@]}" "$url" $SELECTED_DOH_URL); then
+           result=$(geo_ai_classify_response "$kind" "$response")
+         fi;;
+    esac
+  fi
+  printf '%s' "$result"
 }
-lookup_ai_chatgpt_web() { geo_ai_probe "$1" chatgpt_web; }
+geo_ai_classify_response() {
+  local kind="$1" response="$2" status final body mitigated=''
+  if [[ ${response##*$'\n'} == CF-Mitigated:* ]]; then
+    mitigated=${response##*$'\n'}; mitigated=${mitigated#CF-Mitigated:}
+    response=${response%$'\n'*}
+  fi
+  final=${response##*$'\n'}; response=${response%$'\n'*}; status=${response##*$'\n'}; body=${response%$'\n'*}
+  geo_ai_classify "$kind" "$status" "$final" "$body" "$mitigated"
+}
+lookup_ai_chatgpt_web() { ai_result_simple "$(geo_ai_probe "$1" chatgpt_web)"; }
 lookup_ai_chatgpt_app() {
   local family="$1" primary backup
   primary=$(geo_ai_probe "$family" chatgpt_app ios)
-  # Prefer iOS; this public app-status signal is not an authenticated app session.
-  # Try the other mobile endpoint only when iOS is inconclusive.
   case "$primary" in
-    Yes|ISP|Region) printf '%s' "$primary"; return ;;
+    Yes|ISP|Region|No) ai_result_simple "$primary"; return;;
   esac
+  # Android's mobile endpoint is only a fallback for inconclusive iOS results.
   backup=$(geo_ai_probe "$family" chatgpt_app android)
-  # Do not override a confirmed iOS denial with Android success.
-  if [[ "$primary" == Denied ]]; then printf '%s' "$primary"; return; fi
+  # An ambiguous HTTP deny is not proof of an app/geographic prohibition.
   case "$backup" in
-    Yes|ISP|Region|Denied) printf '%s' "$backup";;
-    *) if [[ "$primary" != N/A && -n "$primary" ]]; then printf '%s' "$primary"; else printf '%s' "${backup:-N/A}"; fi;;
+    Yes|ISP|Region|No) ai_result_simple "$backup";;
+    *) printf N/A;;
   esac
 }
-lookup_ai_gemini_web() { geo_ai_probe "$1" gemini; }
-lookup_ai_notebooklm() { geo_ai_probe "$1" notebooklm; }
-lookup_ai_claude_web() { geo_ai_probe "$1" claude; }
+lookup_ai_gemini_web() { ai_result_simple "$(geo_ai_probe "$1" gemini)"; }
+lookup_ai_notebooklm() { ai_result_simple "$(geo_ai_probe "$1" notebooklm)"; }
+lookup_ai_claude_web() { ai_result_simple "$(geo_ai_probe "$1" claude)"; }
 
 lookup_ai_openai_api() { ai_http_probe "$1" "https://api.openai.com/v1/models" api; }
 lookup_ai_gemini_api() { ai_http_probe "$1" "https://generativelanguage.googleapis.com/v1beta/models" api; }
@@ -2085,7 +2190,7 @@ lookup_ai_grok_web() { ai_http_probe "$1" "https://grok.com/" web; }
 lookup_ai_grok_api() { ai_http_probe "$1" "https://api.x.ai/v1/models" api; }
 lookup_ai_deepseek_web() { ai_http_probe "$1" "https://chat.deepseek.com/" web; }
 lookup_ai_deepseek_api() { ai_http_probe "$1" "https://api.deepseek.com/models" api; }
-lookup_ai_qwen_api() { ai_http_probe "$1" "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models" api; }
+lookup_ai_qwen_api() { ai_http_probe "$1" "https://dashscope-intl.aliyuncs.com/api/v1/models" api; }
 lookup_ai_kimi_api() { ai_http_probe "$1" "https://api.moonshot.ai/v1/models" api; }
 lookup_ai_glm_api() { ai_http_probe "$1" "https://api.z.ai/api/paas/v4/models" api; }
 lookup_ai_minimax_api() { ai_http_probe "$1" "https://api.minimax.io/v1/models" api; }
@@ -2815,7 +2920,7 @@ print_combined() {
   while IFS= read -r v; do ((${#v}+1>cell_width)) && cell_width=$((${#v}+1)); done < <(jq -r '.[][] | .[1:][] | select(. != "Challenge" and . != "HTTP OK" and . != "Redirect" and . != "Limited" and . != "Denied" and . != "Region")' <<< "$model")
   dash_width=$((4+name_width+2+cell_width*${#labels[@]}))
   if ((dash_width<42)); then name_width=$((name_width+42-dash_width)); dash_width=42; fi
-  printf '%s  %s\n' "$(color '38;5;80' 'Midas IPRegion')" "$(color NULL 'v2.5.3')"
+  printf '%s  %s\n' "$(color '38;5;80' 'Midas IPRegion')" "$(color NULL 'v2.5.5')"
   local -a identity=()
   local location provider_width=24 ip_width=25
   [[ $SHOW_IP == true ]] && ip_width=39
@@ -2853,7 +2958,7 @@ print_combined() {
         # Record only final, visibly rendered service status tokens.
         # This also handles the reversed Google Captcha Yes/No semantics.
         if [[ "$group" != legend ]]; then
-          case "$v" in ✓|×|Auth|HTTP|Geo|Block|ISP|CF|Redir|Limit|N/S|N/A)
+          case "$v" in ✓|×|N/S|N/A)
             seen_status["$v"]=1 ;;
           esac
         fi
@@ -2866,10 +2971,10 @@ print_combined() {
   # Compact, two-column status legend containing only displayed statuses.
   # Use shorter descriptions only when the dashboard width requires it.
   local statuses status_col status_desc_width status_code status_desc
-  local -a status_codes=('✓' '×' Auth HTTP Geo Block ISP CF Redir Limit N/S N/A)
-  local -a status_colors=('38;5;114' '38;5;204' '38;5;114' '38;5;114' '38;5;204' '38;5;204' '38;5;204' '38;5;221' '38;5;221' '38;5;221' NULL NULL)
-  local -a status_full=('Yes / no captcha' 'No / captcha' 'Auth required' 'HTTP response only' 'Region denied' 'HTTP access denied' 'Disallowed ISP' 'Cloudflare challenge' 'Redirect / inconclusive' 'Rate limited' 'No IPv6 DNS' 'Unknown')
-  local -a status_short=('Yes / clear' 'No / captcha' 'Login needed' 'HTTP only' 'Geo denied' 'HTTP denied' 'ISP denied' 'CF challenge' 'Redirect / ?' 'Rate limited' 'No IPv6 DNS' 'Unknown')
+  local -a status_codes=('✓' '×' N/S N/A)
+  local -a status_colors=('38;5;114' '38;5;204' NULL NULL)
+  local -a status_full=('Reachable / clear' 'Unavailable / captcha' 'No IPv6 DNS' 'Unknown')
+  local -a status_short=('Reachable' 'Unavailable' 'No IPv6 DNS' 'Unknown')
   local -a status_rows=() status_indices=()
   local status_index status_side status_pos status_half
   for status_index in "${!status_codes[@]}"; do
