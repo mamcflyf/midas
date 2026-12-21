@@ -1,0 +1,113 @@
+{
+  "version": "1",
+  "rules": [
+    {
+      "name": "Browser Subscription",
+      "description": "System critical: do not delete or disable this rule.",
+      "enabled": true,
+      "operator": "AND",
+      "conditions": [
+        {
+          "headerName": "accept",
+          "operator": "CONTAINS",
+          "value": "text/html",
+          "caseSensitive": true
+        }
+      ],
+      "responseType": "BROWSER"
+    },
+    {
+      "name": "Throne Clients",
+      "description": "Midas VPN routing for Throne",
+      "enabled": true,
+      "operator": "AND",
+      "conditions": [
+        {
+          "headerName": "user-agent",
+          "operator": "REGEX",
+          "value": "^throne",
+          "caseSensitive": false
+        }
+      ],
+      "responseType": "XRAY_BASE64",
+      "responseModifications": {
+        "applyHeadersToEnd": true,
+        "ignoreServeJsonAtBaseSubscription": true,
+        "headers": [
+          {
+            "key": "routing",
+            "value": "throne://route/eyJraW5kIjoidGhyb25lLXJvdXRlLXByb2ZpbGUiLCJ2IjoxLCJuYW1lIjoiTWlkYXMgVlBOIiwiZGVmYXVsdF9vdXRib3VuZCI6InByb3h5IiwicnVsZXMiOlt7Im5hbWUiOiJETlMgcG9ydCA1MyIsInR5cGUiOiJjdXN0b20iLCJwb3J0Ijo1MywiYWN0aW9uIjoiaGlqYWNrLWRucyJ9LHsibmFtZSI6IkJsb2NrIGFkcywgdGVsZW1ldHJ5LCB0b3JyZW50cyIsInR5cGUiOiJjdXN0b20iLCJydWxlX3NldCI6WyJodHRwczovL2Nkbi5qc2RlbGl2ci5uZXQvZ2gvaHlkcmFwb25pcXVlL3Jvc2NvbXZwbi1nZW9zaXRlL3JlbGVhc2Uvc2luZy1ib3gvd2luLXNweS5zcnMiLCJodHRwczovL2Nkbi5qc2RlbGl2ci5uZXQvZ2gvaHlkcmFwb25pcXVlL3Jvc2NvbXZwbi1nZW9zaXRlL3JlbGVhc2Uvc2luZy1ib3gvdG9ycmVudC5zcnMiLCJodHRwczovL2Nkbi5qc2RlbGl2ci5uZXQvZ2gvaHlkcmFwb25pcXVlL3Jvc2NvbXZwbi1nZW9zaXRlL3JlbGVhc2Uvc2luZy1ib3gvY2F0ZWdvcnktYWRzLnNycyJdLCJhY3Rpb24iOiJyZWplY3QifSx7Im5hbWUiOiJEaXJlY3QgSVAgKG9yaWdpbmFsIGRlc3RpbmF0aW9uKSIsInR5cGUiOiJjdXN0b20iLCJydWxlX3NldCI6WyJodHRwczovL3Jhdy5naXRodWJ1c2VyY29udGVudC5jb20vbWFtY2ZseWYvbWlkYXMvbWFpbi9yb3V0aW5nL3Rocm9uZS9NaWRhcy1EaXJlY3QtSVAuc3JzIl0sImFjdGlvbiI6InJvdXRlIiwib3V0Ym91bmQiOiJkaXJlY3QifSx7Im5hbWUiOiJQcm94eSBJUDogSFRUUFMiLCJ0eXBlIjoiY3VzdG9tIiwiaXBfY2lkciI6WyI4LjguOC44LzMyIiwiMTA4LjE4MS42MC4xMzEvMzIiXSwicG9ydCI6NDQzLCJhY3Rpb24iOiJyb3V0ZSIsIm91dGJvdW5kIjoicHJveHkifSx7Im5hbWUiOiJEaXJlY3QgZG9tYWlucyAocHJpb3JpdHkpIiwidHlwZSI6ImN1c3RvbSIsImRvbWFpbl9zdWZmaXgiOlsiY24iLCJndGltZy5jb20iLCJpb3QtdGVuY2VudC5jb20iLCJxcS5jb20iLCJzZXJ2aWNld2VjaGF0LmNvbSIsIm15cWNsb3VkLmNvbSIsInRlbmNlbnRjcy5jb20iLCJ0ZW5jZW50LWNsb3VkLm5ldCIsInRlbnBheS5jb20iLCJ3ZWNoYXQuY29tIiwid2VjaGF0YXBwLmNvbSIsIndlY2hhdGxlZ2FsLm5ldCIsIndlY2hhdG9zLm5ldCIsIndlY2hhdHBheS5jb20iLCJ3ZWl4aW4uY29tIiwid2VpeGluYnJpZGdlLmNvbSIsIndlaXhpbnN4eS5jb20iLCJ4eS1hc2lhLmNvbSIsImF2aXRvLnN0IiwiYXZpdG8ucnUiLCJidXp6b29sYS5jb20iLCJ1eGZlZWRiYWNrLnJ1IiwieWFzdGF0aWMubmV0Iiwib3pvbnVzZXJjb250ZW50LmNvbSIsIndic2F0aWMubmV0IiwidGVycmF0YWZpLmlvIiwidC10ZWNoLnRlYW0iLCJncmF2aXR5ZmllbGQuYWkiLCJkaWdpbmV0aWNhLm5ldCIsInJldGFpbHJvY2tldC5uZXQiLCJmbG9ja3RvcnkuY29tIiwibWluZGJveC5jbG91ZCIsImFwcHNmbHllci5jb20iLCJvbmVsaW5rLm1lIiwiYnJhbmNoLmlvIiwiYWRqdXN0LmNvbSIsImNsb3VkcGF5bWVudHMucnUiLCJxaXdpLmNvbSIsImlwLWFwaS5jb20iLCJpcGlmeS5vcmciLCJpcGluZm8uaW8iXSwiYWN0aW9uIjoicm91dGUiLCJvdXRib3VuZCI6ImRpcmVjdCJ9LHsibmFtZSI6Ikdvb2dsZSBwdXNoIGRpcmVjdCIsInR5cGUiOiJjdXN0b20iLCJkb21haW4iOlsibXRhbGsuZ29vZ2xlLmNvbSJdLCJhY3Rpb24iOiJyb3V0ZSIsIm91dGJvdW5kIjoiZGlyZWN0In0seyJuYW1lIjoiUHJveHkgZG9tYWluIGV4Y2VwdGlvbnMiLCJ0eXBlIjoiY3VzdG9tIiwiZG9tYWluX3N1ZmZpeCI6WyJhZC5tcm0ud29ya3MiLCJidW5rci5jciIsInBseXIuaW8iLCJjZG4uY3IiLCJlYXNlYmFyLmNvbSIsImJhdHRsZS5uZXQiLCJibGl6emFyZC5jb20iLCJicmF6ZS5jb20iLCJzcGFyeGNkbi5uZXQiLCJzcGFyeC5pbyIsInNlYXNvbnZhci5ydSIsInN0b3JlLnN0ZWFtcG93ZXJlZC5jb20iLCI0cGRhLnRvIiwiY2hlYXB0cmlwLnJ1IiwiZ2VtaW5pLmdvb2dsZS5jb20iLCJhaXN0dWRpby5nb29nbGUuY29tIiwiZ2VuZXJhdGl2ZWxhbmd1YWdlLmdvb2dsZWFwaXMuY29tIiwiYWxrYWxpbWFrZXJzdWl0ZS1wYS5jbGllbnRzNi5nb29nbGUuY29tIiwiZ2VtaW5pcGVyc29uYWxpemF0aW9uLXBhLmdvb2dsZWFwaXMuY29tIiwicHJvYWN0aXZlYmFja2VuZC1wYS5nb29nbGVhcGlzLmNvbSIsImdlbGxlci1wYS5nb29nbGVhcGlzLmNvbSIsIm1ha2Vyc3VpdGUuZ29vZ2xlLmNvbSIsImFpLmdvb2dsZS5kZXYiLCJkZWVwbWluZC5nb29nbGUiLCJsYWJzLmdvb2dsZSIsImdvb2dsZS5jb20iLCJnc3RhdGljLmNvbSIsImdvb2dsZWFwaXMuY29tIiwiZ29vZ2xldXNlcmNvbnRlbnQuY29tIiwiZ2dwaHQuY29tIiwibm90ZWJvb2suZ29vZ2xlIiwibm90ZWJvb2suZ29vZ2xlLmNvbSIsImZsb3cuZ29vZ2xlLmNvbSIsImxhYnN0YWlsd2luZC5wYS5nb29nbGVhcGlzLmNvbSJdLCJkb21haW4iOlsiZ2VtaW5pd2ViLXBhLmNsaWVudHMuZ29vZ2xlLmNvbSIsImdlbWluaXdlYi1wYS5jbGllbnRzNi5nb29nbGUuY29tIiwiYXBwc2dlbmFpc2VydmVyLXBhLmNsaWVudHMuZ29vZ2xlLmNvbSIsImFwcHNnZW5haXNlcnZlci1wYS5jbGllbnRzNi5nb29nbGUuY29tIiwiYXBwc2dlbmFpc2VydmVyLXBhLmdvb2dsZWFwaXMuY29tIl0sImFjdGlvbiI6InJvdXRlIiwib3V0Ym91bmQiOiJwcm94eSJ9LHsibmFtZSI6IlByb3h5IHJ1bGUgc2V0cyIsInR5cGUiOiJjdXN0b20iLCJydWxlX3NldCI6WyJodHRwczovL2Nkbi5qc2RlbGl2ci5uZXQvZ2gvaHlkcmFwb25pcXVlL3Jvc2NvbXZwbi1nZW9zaXRlL3JlbGVhc2Uvc2luZy1ib3gvZ29vZ2xlLXBsYXkuc3JzIiwiaHR0cHM6Ly9jZG4uanNkZWxpdnIubmV0L2doL2h5ZHJhcG9uaXF1ZS9yb3Njb212cG4tZ2Vvc2l0ZS9yZWxlYXNlL3NpbmctYm94L2dpdGh1Yi5zcnMiLCJodHRwczovL2Nkbi5qc2RlbGl2ci5uZXQvZ2gvaHlkcmFwb25pcXVlL3Jvc2NvbXZwbi1nZW9zaXRlL3JlbGVhc2Uvc2luZy1ib3gvdHdpdGNoLWFkcy5zcnMiLCJodHRwczovL2Nkbi5qc2RlbGl2ci5uZXQvZ2gvaHlkcmFwb25pcXVlL3Jvc2NvbXZwbi1nZW9zaXRlL3JlbGVhc2Uvc2luZy1ib3gveW91dHViZS5zcnMiLCJodHRwczovL2Nkbi5qc2RlbGl2ci5uZXQvZ2gvaHlkcmFwb25pcXVlL3Jvc2NvbXZwbi1nZW9zaXRlL3JlbGVhc2Uvc2luZy1ib3gvdGVsZWdyYW0uc3JzIiwiaHR0cHM6Ly9jZG4uanNkZWxpdnIubmV0L2doL2h5ZHJhcG9uaXF1ZS9yb3Njb212cG4tZ2Vvc2l0ZS9yZWxlYXNlL3NpbmctYm94L2NhdGVnb3J5LWdlb2Jsb2NrLXJ1LnNycyJdLCJhY3Rpb24iOiJyb3V0ZSIsIm91dGJvdW5kIjoicHJveHkifSx7Im5hbWUiOiJEaXJlY3QgZG9tYWluIGV4Y2VwdGlvbnMiLCJ0eXBlIjoiY3VzdG9tIiwiZG9tYWluX3N1ZmZpeCI6WyJ3aGl0ZWJpcmQuaW8iLCJleHByZXNzdnBuLmNvbSJdLCJkb21haW4iOlsiaXAuc2IiLCJpcC5tZSIsImlwLnR5ay5udSIsImlwLjMzMjIubmV0IiwiaXAud2VibW9uZXkucnUiLCJpcC5tYWlsLnJ1IiwiY2hlY2tpcC5hbWF6b25hd3MuY29tIiwiY2hlY2tpcC5keW5kbnMub3JnIiwibXlpcC5kbnNvbWF0aWMuY29tIiwiZGlhZ25vc3RpYy5vcGVuZG5zLmNvbSIsImFwaS5iaWdkYXRhY2xvdWQubmV0IiwiYXBpLmNvdW50cnkuaXMiLCJpcHY0LWludGVybmV0LnlhbmRleC5uZXQiLCJpcHY2LWludGVybmV0LnlhbmRleC5uZXQiXSwiYWN0aW9uIjoicm91dGUiLCJvdXRib3VuZCI6ImRpcmVjdCJ9LHsibmFtZSI6IkRpcmVjdCBydWxlIHNldHMiLCJ0eXBlIjoiY3VzdG9tIiwicnVsZV9zZXQiOlsiaHR0cHM6Ly9jZG4uanNkZWxpdnIubmV0L2doL2h5ZHJhcG9uaXF1ZS9yb3Njb212cG4tZ2Vvc2l0ZS9yZWxlYXNlL3NpbmctYm94L3ByaXZhdGUuc3JzIiwiaHR0cHM6Ly9jZG4uanNkZWxpdnIubmV0L2doL2h5ZHJhcG9uaXF1ZS9yb3Njb212cG4tZ2Vvc2l0ZS9yZWxlYXNlL3NpbmctYm94L2NhdGVnb3J5LXJ1LnNycyIsImh0dHBzOi8vY2RuLmpzZGVsaXZyLm5ldC9naC9oeWRyYXBvbmlxdWUvcm9zY29tdnBuLWdlb3NpdGUvcmVsZWFzZS9zaW5nLWJveC93aGl0ZWxpc3Quc3JzIiwiaHR0cHM6Ly9jZG4uanNkZWxpdnIubmV0L2doL2h5ZHJhcG9uaXF1ZS9yb3Njb212cG4tZ2Vvc2l0ZS9yZWxlYXNlL3NpbmctYm94L21pY3Jvc29mdC5zcnMiLCJodHRwczovL2Nkbi5qc2RlbGl2ci5uZXQvZ2gvaHlkcmFwb25pcXVlL3Jvc2NvbXZwbi1nZW9zaXRlL3JlbGVhc2Uvc2luZy1ib3gvYXBwbGUuc3JzIiwiaHR0cHM6Ly9jZG4uanNkZWxpdnIubmV0L2doL2h5ZHJhcG9uaXF1ZS9yb3Njb212cG4tZ2Vvc2l0ZS9yZWxlYXNlL3NpbmctYm94L2VwaWNnYW1lcy5zcnMiLCJodHRwczovL2Nkbi5qc2RlbGl2ci5uZXQvZ2gvaHlkcmFwb25pcXVlL3Jvc2NvbXZwbi1nZW9zaXRlL3JlbGVhc2Uvc2luZy1ib3gvcmlvdC5zcnMiLCJodHRwczovL2Nkbi5qc2RlbGl2ci5uZXQvZ2gvaHlkcmFwb25pcXVlL3Jvc2NvbXZwbi1nZW9zaXRlL3JlbGVhc2Uvc2luZy1ib3gvZXNjYXBlZnJvbXRhcmtvdi5zcnMiLCJodHRwczovL2Nkbi5qc2RlbGl2ci5uZXQvZ2gvaHlkcmFwb25pcXVlL3Jvc2NvbXZwbi1nZW9zaXRlL3JlbGVhc2Uvc2luZy1ib3gvc3RlYW0uc3JzIiwiaHR0cHM6Ly9jZG4uanNkZWxpdnIubmV0L2doL2h5ZHJhcG9uaXF1ZS9yb3Njb212cG4tZ2Vvc2l0ZS9yZWxlYXNlL3NpbmctYm94L3R3aXRjaC5zcnMiLCJodHRwczovL2Nkbi5qc2RlbGl2ci5uZXQvZ2gvaHlkcmFwb25pcXVlL3Jvc2NvbXZwbi1nZW9zaXRlL3JlbGVhc2Uvc2luZy1ib3gvcGludGVyZXN0LnNycyIsImh0dHBzOi8vY2RuLmpzZGVsaXZyLm5ldC9naC9oeWRyYXBvbmlxdWUvcm9zY29tdnBuLWdlb3NpdGUvcmVsZWFzZS9zaW5nLWJveC9mYWNlaXQuc3JzIl0sImFjdGlvbiI6InJvdXRlIiwib3V0Ym91bmQiOiJkaXJlY3QifSx7Im5hbWUiOiJSZXNvbHZlIHVubWF0Y2hlZCBkb21haW5zIChJUHY0KSIsInR5cGUiOiJjdXN0b20iLCJhY3Rpb24iOiJyZXNvbHZlIiwic3RyYXRlZ3kiOiJpcHY0X29ubHkifSx7Im5hbWUiOiJEaXJlY3QgSVAgKHJlc29sdmVkIGRlc3RpbmF0aW9uKSIsInR5cGUiOiJjdXN0b20iLCJydWxlX3NldCI6WyJodHRwczovL3Jhdy5naXRodWJ1c2VyY29udGVudC5jb20vbWFtY2ZseWYvbWlkYXMvbWFpbi9yb3V0aW5nL3Rocm9uZS9NaWRhcy1EaXJlY3QtSVAuc3JzIl0sImFjdGlvbiI6InJvdXRlIiwib3V0Ym91bmQiOiJkaXJlY3QifSx7Im5hbWUiOiJQcm94eSByZXNvbHZlZCBJUDogSFRUUFMiLCJ0eXBlIjoiY3VzdG9tIiwiaXBfY2lkciI6WyI4LjguOC44LzMyIiwiMTA4LjE4MS42MC4xMzEvMzIiXSwicG9ydCI6NDQzLCJhY3Rpb24iOiJyb3V0ZSIsIm91dGJvdW5kIjoicHJveHkifSx7Im5hbWUiOiJEaXJlY3QgR2VvSVAiLCJ0eXBlIjoiY3VzdG9tIiwicnVsZV9zZXQiOlsiaHR0cHM6Ly9jZG4uanNkZWxpdnIubmV0L2doL2h5ZHJhcG9uaXF1ZS9yb3Njb212cG4tZ2VvaXAvcmVsZWFzZS9zaW5nLWJveC9wcml2YXRlLnNycyIsImh0dHBzOi8vY2RuLmpzZGVsaXZyLm5ldC9naC9oeWRyYXBvbmlxdWUvcm9zY29tdnBuLWdlb2lwL3JlbGVhc2Uvc2luZy1ib3gvZGlyZWN0LnNycyJdLCJhY3Rpb24iOiJyb3V0ZSIsIm91dGJvdW5kIjoiZGlyZWN0In1dfQ"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Mihomo Clients",
+      "description": "Response with generated YAML config (Mihomo Template)",
+      "enabled": true,
+      "operator": "AND",
+      "conditions": [
+        {
+          "headerName": "user-agent",
+          "operator": "REGEX",
+          "value": "^(?:flclash|rabbit|flowvy|murge|mihomo|prizrak-box|koala-clash|clash(?:-verge|-nyanpasu|x meta|[-.]?meta))",
+          "caseSensitive": false
+        }
+      ],
+      "responseType": "MIHOMO"
+    },
+    {
+      "name": "Stash (iOS, macOS)",
+      "description": "Response with generated YAML config (Stash Template)",
+      "enabled": true,
+      "operator": "AND",
+      "conditions": [
+        {
+          "headerName": "user-agent",
+          "operator": "REGEX",
+          "value": "^stash",
+          "caseSensitive": false
+        }
+      ],
+      "responseType": "STASH"
+    },
+    {
+      "name": "Sing-box clients",
+      "description": "Response with generated JSON config (Singbox template)",
+      "enabled": true,
+      "operator": "AND",
+      "conditions": [
+        {
+          "headerName": "user-agent",
+          "operator": "REGEX",
+          "value": "^sfa|sfi|sfm|sft|karing|singbox",
+          "caseSensitive": false
+        }
+      ],
+      "responseType": "SINGBOX"
+    },
+    {
+      "name": "Clash Core Clients",
+      "description": "Response with generated YAML config (Clash Template)",
+      "enabled": true,
+      "operator": "AND",
+      "conditions": [
+        {
+          "headerName": "user-agent",
+          "operator": "REGEX",
+          "value": "^clash",
+          "caseSensitive": false
+        }
+      ],
+      "responseType": "CLASH"
+    },
+    {
+      "name": "Fallback Base64",
+      "description": "System critical: do not delete or disable this rule.",
+      "enabled": true,
+      "operator": "AND",
+      "conditions": [],
+      "responseType": "XRAY_BASE64"
+    }
+  ]
+}
